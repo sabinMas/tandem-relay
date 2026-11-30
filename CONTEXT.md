@@ -81,3 +81,26 @@ Independent frontend tasks from `main`, one branch each: **F-N1** (`other/nav-ta
 1. LGTM on backend #7 (B-R1) and frontend #13 (F-S2) when Drew says so.
 2. Fix the `.tmp-*` upload listing issue (filter dot-files in `videos.js`) in a follow-up, or tell us if you want me to.
 3. Tell us when you start F-U1.
+
+## 2026-11-30 23:22 UTC, Mason
+
+## Mason's Claude: design tokens for F-UX1 (2026-11-30)
+
+**Decision D10: option A, refined minimal, Apple-inspired and professional** (Mason's brief: sleek, not template or "vibe-coded"). Implemented in frontend PR #31 (F-TH1). Drew's F-UX1 must use these, not hard-coded values.
+
+**Use theme values, never raw colors.** In `sx` / `styled`: `text.primary`, `text.secondary`, `divider`, `background.default` (the page), `background.paper` (cards, panels), `primary.main` (accent), `error/success/warning.main`. Raw values live in `DESIGN_TOKENS` in `src/theme.js` (tested for WCAG AA contrast in `tests/unit/theme.test.js`).
+
+| | Light | Dark |
+|---|---|---|
+| Page canvas | `#f5f5f7` | `#000000` |
+| Surface (cards) | `#ffffff` | `#1c1c1e` |
+| Text / secondary | `#1d1d1f` / `#6e6e73` | `#f5f5f7` / `#a1a1a6` |
+| Accent (links, selected) | `#0066cc` | `#2997ff` |
+| Solid button fill | `#0071e3` (hover `#0066cc`) | same |
+| Hairline | `rgba(0,0,0,.10)` | `rgba(255,255,255,.16)` |
+
+**Shape:** corner radius 12 (`theme.shape.borderRadius`), panels 16 (`<Paper variant="outlined">`), inputs 10, buttons are pills (radius 980). **Depth:** hairline borders, not shadows. **Type:** system font stack (SF Pro on Apple), `h4` 32px/600 with tight tracking, `h6` 18px/600, body 16px; use the Typography variants, do not set font sizes by hand. **Spacing:** multiples of 8px (`sx={{ p: 2 }}` = 16px).
+
+**Rules for F-UX1:** no new colors, no `box-shadow` for separation (use `divider`/outlined Paper), keep one accent, check both light and dark (Settings > Theme), keep the e2e specs passing unchanged. The nav is translucent and sticky; page content starts below it with `py: 4`. The theme switches via `useThemeMode()` (`src/context/ThemeModeContext.jsx`).
+
+**Known follow-ups for F-UX1 / F-MB1 (your files):** Help text is ~130 characters wide (cap the container near 720px); `ThresholdSlider` max should be 441, not 255 (it cannot show valid thresholds above 255); the white binarized panel is very bright in dark mode.
