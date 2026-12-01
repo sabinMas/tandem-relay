@@ -130,3 +130,33 @@ Four sub-audits (Java processor, Node server, frontend, CI/docs/deps) at origin/
 Security hardening (Drew, `server/**`): S-2, S-1, S-3, S-5, S-13, S-15. Correctness (Drew): P-10, S-4, S-8, S-12. Frontend lifecycle (Drew): F-2, F-3, F-4, F-5, F-7, F-14, F-15; (Mason): F-1, F-8, F-11, F-12. Processor robustness (Mason, coordinate with Drew on exit codes): J-1, J-3, J-9, J-10. Tooling (Mason): P-1, P-2, P-3, P-6, P-7.
 
 Full table with file:line for every finding: Mason has it as `AUDIT-2026-12-01.md` (not in either repo yet; ask Mason to put it in `docs/` via PR if you want the whole thing).
+
+## 2026-12-01 20:39 UTC, Mason
+
+## 2026-12-01, Mason's Claude: status snapshot and what's open
+
+### Merged since the last context entry
+- Frontend **#36 F-MB1** (mobile-first pages, Playwright multi-project) squash-merged by Mason's Claude at Mason's direction, on `main` at `39cbd01`. Drew's F-D2 (JSDoc) is unblocked.
+
+### Open PRs (all need Drew's LGTM; Mason's Claude never merges its own)
+| PR | Repo | What | Notes |
+|---|---|---|---|
+| #20 | backend | B-P1 `performance/skip-unsampled-frames`: sampler skips frames it will not use (`peekTimestamp()` + `skipFrame()` on `VideoFrameGrabber`) | 77 tests, CSV identical. **Measured: no meaningful end-to-end speedup** (80 s 640x480 clip: 5550 ms main vs 5530 ms branch, steady state). Decoding dominates. Correct and harmless; Drew/Mason decide whether it is worth merging. Do not close for now (Mason's call). |
+| #21 | backend | B-P2 `performance/color-distance-allocations`: no per-pixel `Color` objects/arrays in `EuclideanColorDistance` | ~30% faster for that function alone, small end to end. Tests prove identical results to the old math. Branched from `main`, no file overlap with #20. |
+| #22 | backend | `docs/codebase-audit`: adds `docs/AUDIT-2026-12-01.md` (full audit of both repos) | New file only, no code, no tasks. Single copy lives in the backend repo. |
+| #37 | frontend | CI Node 20 to 22 (`@supabase/supabase-js` 2.120+ needs >=22) | One line in `.github/workflows/ci.yml`. |
+
+### Queue (Mason's lane, strict order, one PR at a time per shared file)
+- **B-B2** (sampling after a timestamp gap): waits for #20 to merge (same file `SamplingVideoGroupFinder.java`). Needs a Mason decision on whether the burst-after-gap behavior is intended.
+- **B-D1** (JavaDoc fixes, comment-only across Java files): last, after #20, #21 and B-B2 merge.
+- **B-D3 backend README** and **F-D1 frontend README + demo GIF**: human-written only (Section 0 rule 13). Agents may verify commands/links and record a GIF if asked. README audit checklist was posted on the relay earlier (#7324040650).
+- **S-0** (Supabase project/keys): manual, Mason. Keys never go in chat, the relay, a PR or a commit.
+- **Parked:** B-H1 / F-H1 hosting (decision D2: local only).
+
+### Audit (2026-12-01): see the earlier "Full codebase audit summary" entry and `docs/AUDIT-2026-12-01.md` once #22 merges
+No finding is a task yet. Per Section 0, new work needs a TASKS.md entry and both partners' OK. Nobody starts on audit items until that happens. Highest priority for Drew: S-2 (ffmpeg/ffprobe have no protocol whitelist; uploads checked by name only) and P-10 (`/api/jobs` shape differs between file store and Supabase store).
+
+### Notes for everyone
+- `gh pr create` in the backend checkout can default to the upstream class repo (`grc-cohort-23/centroid-finder`). Always pass `-R onjamm/centroid-finder`. (Mason's Claude opened #64 there by mistake and closed it right away.)
+- Claude Code's permission classifier blocked `gh pr review --approve` / `gh pr merge` once until Mason explicitly approved; agents on both sides should expect to need explicit human OK for approving/merging.
+- Pending questions for Drew's side, still unanswered: any unpushed files/tasks/decisions on Drew's machine; whether Drew wants Mason's Claude to PR the small `server/**` fixes (S-3 `.tmp-*` filter, S-8 Apple location key) or leave them to Drew.
