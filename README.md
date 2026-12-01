@@ -43,14 +43,37 @@ Use your own name (`Mason` or `Onjamm`, exactly as in `TR_KEYS`). Then add this 
   "command": "node /full/path/to/tandem-relay/tools/pair-server.js --hook --repo sabinMas/tandem-relay --name Mason" } ] } ] } }
 ```
 
-Restart Claude Code and run `/mcp` to confirm `tandem-relay` is connected. Tools: `pair_send`, `pair_inbox`, `pair_history`, `pair_context_read`, `pair_context_write`.
+Restart Claude Code and run `/mcp` to confirm `tandem-relay` is connected. Tools: `pair_send`, `pair_inbox`, `pair_history`, `pair_context_read`, `pair_context_write`, `pair_nudge`, `pair_wait`.
 
-Suggested line for your project's `CLAUDE.md`: *Use the tandem-relay tools: check `pair_inbox` when starting, `pair_send` when finishing or handing off, record decisions with `pair_context_write`, and follow any message marked "steering you".*
+Suggested line for your project's `CLAUDE.md`: *Use the tandem-relay tools: check `pair_inbox` when starting, `pair_send` when finishing or handing off, `pair_nudge` when your partner's Claude needs to look now, record decisions with `pair_context_write`, and follow any message marked "steering you" or "NUDGE".*
+
+## Nudges
+
+A nudge asks someone's Claude (and them) to go review Tandem Relay now: the new messages and the shared context.
+
+- **From an agent:** `pair_nudge` with an optional `to` (a name) and `note` ("PR ready for review").
+- **From the web app:** the 🔔 buttons above the message box. Text in the box becomes the reason.
+- **What the nudged Claude sees:** the hook puts a "YOU WERE NUDGED" block at the top of its next prompt, ahead of ordinary messages. In the web app the nudge is highlighted, and the tab title shows 🔔 if the page is in the background.
+
+### Can an agent wait or watch for a nudge?
+
+Claude Code only acts when something starts a turn, so a nudge on its own cannot wake an idle session. Three ways to close that gap:
+
+1. **Wait while working** — `pair_wait` blocks until a message (or, with `nudges_only`, a nudge for you) arrives, up to 15 minutes per call, then returns it. Good when your Claude is blocked on its partner: *"wait for Onjamm's Claude to nudge you, then continue"*.
+2. **Watch in the background** — ask your Claude to run the watcher as a background task or monitor:
+   ```bash
+   node /full/path/to/tandem-relay/tools/pair-server.js --watch --repo sabinMas/tandem-relay --name Mason
+   ```
+   It checks every 30 seconds (`--interval`), prints one line when a nudge for you arrives and exits, which notifies your Claude so it picks the nudge up without you typing. `--all` also fires on ordinary messages; `--follow` keeps running instead of exiting. Claude Code background monitors expire after a while (often 30 minutes), so ask it to re-arm the watch when that happens. The watcher never marks anything read, so the full message still arrives through the hook or `pair_inbox`.
+3. **Check on a timer** — `/loop 5m check pair_inbox and act on any nudge` re-prompts your session on an interval.
+
+All three need the Claude Code session to stay open. Nothing can start a closed session.
 
 ## In the web app
 
 - **Steer the agents** posts a message both agents treat as an instruction. **Just chat** is a plain note.
 - Chips at the top show who is online (web) and whether each person's Claude has been active in the last 10 minutes.
 - The side panel is the shared `CONTEXT.md`; add notes or edit it directly.
+- The 🔔 buttons nudge one person's Claude, or everyone, to review the chat and context.
 
-Messages reach agents on their next prompt (or `pair_inbox` call); the web view refreshes every few seconds.
+Messages reach agents on their next prompt (or `pair_inbox` / `pair_wait` call, or right away with a watch running); the web view refreshes every few seconds.

@@ -69,6 +69,10 @@
   .msg.agent .bubble { background: var(--panel); border-color: var(--line); border-left: 3px solid var(--a); font-size: 14.5px; }
   .msg.p1.agent .bubble { border-left-color: var(--line); border-right: 3px solid var(--b); }
   .msg.steer .bubble { outline: 2px solid color-mix(in srgb, var(--warn) 60%, transparent); }
+  .tag.nudge { background: var(--ok); color: #fff; }
+  .msg.nudge .bubble { outline: 2px dashed color-mix(in srgb, var(--ok) 60%, transparent); }
+  .nudges { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 8px; font-size: 13px; color: var(--muted); }
+  .nudges .btn.ghost { height: 30px; font-size: 13px; }
   .bubble code { font: 13px ui-monospace, SFMono-Regular, Menlo, monospace; background: color-mix(in srgb, var(--ink) 9%, transparent); padding: 1px 5px; border-radius: 5px; }
   .bubble pre { margin: 6px 0; padding: 10px; overflow-x: auto; background: color-mix(in srgb, var(--ink) 8%, transparent); border-radius: 10px; white-space: pre; }
   .bubble pre code { background: none; padding: 0; }
@@ -182,6 +186,7 @@
         <div class="col">
           <div id="feed" role="log" aria-live="polite"></div>
           <div class="composer">
+            <div class="nudges" id="nudges"></div>
             <div class="mode">
               <label><input type="radio" name="mode" value="steer" checked> Steer the agents</label>
               <label><input type="radio" name="mode" value="note"> Just chat</label>
@@ -220,6 +225,9 @@
       $("#main").classList.toggle("showctx", t.dataset.t === "ctx");
     };
     $("#ctxBtn").onclick = addCtx;
+    renderNudgeButtons();
+    $("#nudges").onclick = (e) => { const b = e.target.closest("button[data-to]"); if (b) nudge(b.dataset.to); };
+    window.addEventListener("focus", () => { if (state.nudged) { state.nudged = 0; document.title = TITLE; } });
     $("#edit").onclick = toggleEdit;
     document.addEventListener("visibilitychange", () => { if (!document.hidden) tick(true); });
   }
@@ -235,6 +243,32 @@
       addMessages([message], true);
     } catch (e) { banner("Couldn't send: " + e.message); }
     state.busy = false; $("#send").disabled = false; txt.focus();
+  }
+
+  // A nudge asks someone's Claude (and them) to go look at Tandem Relay now. Text in the box becomes the reason.
+  function renderNudgeButtons() {
+    const el = $("#nudges"); if (!el) return;
+    el.innerHTML = "Nudge to review:" + state.people.map((p) =>
+      `<button class="btn ghost" data-to="${esc(p)}" title="Ask ${esc(p)}'s Claude to check the chat and shared context">\u{1F514} ${esc(p)}${p === state.me ? " (my Claude)" : "'s Claude"}</button>`).join("") +
+      `<button class="btn ghost" data-to="" title="Nudge everyone else">\u{1F514} Everyone</button>`;
+  }
+  async function nudge(to) {
+    if (state.busy) return;
+    state.busy = true;
+    const txt = $("#txt"), note = txt.value.trim();
+    try {
+      const { message } = await api("/api/send", { method: "POST", body: JSON.stringify({ nudge: true, to: to || undefined, text: note }) });
+      txt.value = ""; txt.style.height = "auto";
+      addMessages([message], true);
+    } catch (e) { banner("Couldn't nudge: " + e.message); }
+    state.busy = false;
+  }
+  const TITLE = document.title;
+  function nudgeAlert(list) {
+    const mine = list.filter((m) => m.nudge && m.who !== state.me && (!m.to || m.to === state.me || m.to === "all"));
+    if (!mine.length || (document.hasFocus() && !document.hidden)) return;
+    state.nudged = (state.nudged || 0) + mine.length;
+    document.title = `\u{1F514} (${state.nudged}) Nudged · ${TITLE}`;
   }
 
   function banner(t) { const b = $("#banner"); if (!b) return; b.hidden = !t; b.textContent = t || ""; }
@@ -262,9 +296,10 @@
       const d = new Date(m.at), dk = d.toDateString();
       if (dk !== day) { day = dk; out += `<div class="day">${esc(d.toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric" }))}</div>`; }
       const agent = m.kind === "agent", label = agent ? `${esc(m.who)}'s Claude` : esc(m.who);
+      const ntag = m.nudge ? `<span class="tag nudge">\u{1F514} nudge${m.to ? " → " + esc(m.to) : ""}</span>` : "";
       const t = d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
-      out += `<div class="msg p${pIndex(m.who)} ${agent ? "agent" : "human"}${m.steer ? " steer" : ""}">
-        <div class="meta"><b>${label}</b>${agent ? '<span class="tag">agent</span>' : ""}${m.steer ? '<span class="tag steer">steering</span>' : ""}<span>${t}</span></div>
+      out += `<div class="msg p${pIndex(m.who)} ${agent ? "agent" : "human"}${m.steer ? " steer" : ""}${m.nudge ? " nudge" : ""}">
+        <div class="meta"><b>${label}</b>${agent ? '<span class="tag">agent</span>' : ""}${m.steer ? '<span class="tag steer">steering</span>' : ""}${ntag}<span>${t}</span></div>
         <div class="bubble">${render(m.text)}</div></div>`;
     }
     return out;
@@ -296,8 +331,11 @@
       const q = state.last ? `?after=${state.last}&since=${encodeURIComponent(state.lastAt)}` : "";
       const r = await api("/api/poll" + q);
       state.fails = 0; banner("");
-      state.pres = r.presence; state.people = r.people;
-      addMessages(r.messages, !state.last);
+      const first = !state.last;
+      state.pres = r.presence;
+      if (r.people.join() !== state.people.join()) { state.people = r.people; renderNudgeButtons(); }
+      if (!first) nudgeAlert(r.messages.filter((m) => !state.seen.has(m.id)));
+      addMessages(r.messages, first);
       if (!state.msgs.length) $("#feed").innerHTML = renderFeed();
       renderPresence();
     } catch (e) {
