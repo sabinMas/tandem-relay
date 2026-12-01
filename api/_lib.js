@@ -104,16 +104,17 @@ function toMessage(c) {
   let text = c.body || "", meta = null;
   const m = text.match(MARK);
   if (m) { try { meta = JSON.parse(m[1]); } catch {} text = text.slice(m[0].length); }
-  let who, kind, steer = false;
+  let who, kind, steer = false, nudge = false, to = null;
   if (meta) {
     who = meta.from; kind = meta.kind === "agent" ? "agent" : "human"; steer = !!meta.steer;
-    text = text.replace(/^\*\*[^*\n]{1,60}:\*\*\s*/, "");
+    nudge = !!meta.nudge; to = meta.to || null;
+    text = text.replace(/^(?:\u{1F514} )?\*\*[^*\n]{1,80}:\*\*\s*/u, "");
   } else {
     const p = text.match(/^\*\*(.{1,60}?)'s Claude:\*\*\s*/);
     if (p) { who = p[1]; kind = "agent"; text = text.slice(p[0].length); }
     else { who = c.user?.login || "unknown"; kind = "human"; }
   }
-  return { id: c.id, at: c.created_at, who, kind, steer, text };
+  return { id: c.id, at: c.created_at, who, kind, steer, nudge, to, text };
 }
 const msgCache = {};
 async function messages(sinceIso) {
@@ -136,6 +137,17 @@ async function postMessage(name, text, steer) {
   const n = await channel();
   const meta = JSON.stringify({ from: name, kind: "human", steer: !!steer });
   const label = steer ? `**${name} (steering):** ` : `**${name}:** `;
+  const c = await gh(`/issues/${n}/comments`, { method: "POST", data: { body: `<!--tr:${meta}-->\n${label}${text}` } });
+  for (const k in msgCache) delete msgCache[k];
+  return toMessage(c);
+}
+// A nudge asks someone (and their Claude) to go look at Tandem Relay: the chat and shared context.
+// `to` is a person's name, or null for everyone else.
+async function postNudge(name, to, note) {
+  const n = await channel();
+  const meta = JSON.stringify({ from: name, kind: "human", steer: false, nudge: true, to: to || null });
+  const label = `\u{1F514} **${name} nudged ${to ? `${to}'s Claude` : "everyone"}:** `;
+  const text = note || "Please check Tandem Relay: read the new messages and the shared context.";
   const c = await gh(`/issues/${n}/comments`, { method: "POST", data: { body: `<!--tr:${meta}-->\n${label}${text}` } });
   for (const k in msgCache) delete msgCache[k];
   return toMessage(c);
@@ -203,5 +215,5 @@ async function putContext(text, sha, message) {
 
 module.exports = {
   users, safeEq, makeCookie, sessionUser, requireUser, json, body,
-  messages, postMessage, touchPresence, presence, getContext, putContext, gh, REPO,
+  messages, postMessage, postNudge, touchPresence, presence, getContext, putContext, gh, REPO,
 };

@@ -43,12 +43,18 @@ function gh(args, input) {
   return r.stdout.trim() ? JSON.parse(r.stdout) : null;
 }
 
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
 function loadState() {
   try { return JSON.parse(fs.readFileSync(STATE_FILE, "utf8")); } catch { return {}; }
 }
+// The hook, the MCP server and a watcher can all hold this file at once, so never move the read
+// marker backwards when saving: keep whichever process has read further.
 function saveState(s) {
   fs.mkdirSync(STATE_DIR, { recursive: true });
-  fs.writeFileSync(STATE_FILE, JSON.stringify(s, null, 2));
+  const disk = loadState();
+  if ((disk.lastSeenId || 0) > (s.lastSeenId || 0)) { s.lastSeenId = disk.lastSeenId; s.lastSeenAt = disk.lastSeenAt; }
+  fs.writeFileSync(STATE_FILE, JSON.stringify({ ...disk, ...s }, null, 2));
 }
 
 function me(state) {
@@ -86,29 +92,45 @@ function fetchComments(state, sinceIso) {
 }
 
 // Messages carry a marker so Tandem Relay (web) and the CLI tools share one format:
-//   <!--tr:{"from":"Mason","kind":"agent"|"human","steer":bool}-->
+//   <!--tr:{"from":"Mason","kind":"agent"|"human","steer":bool,"nudge"?:bool,"to"?:"Onjamm"}-->
+// A nudge is a message that asks someone (and their Claude) to go look at Tandem Relay.
 const MARK = /^<!--tr:(\{.*?\})-->\r?\n?/s;
 function parse(c) {
   let text = c.body || "", meta = null;
   const m = text.match(MARK);
   if (m) { try { meta = JSON.parse(m[1]); } catch {} text = text.slice(m[0].length); }
-  if (meta) return { from: meta.from, kind: meta.kind === "agent" ? "agent" : "human", steer: !!meta.steer, text };
+  if (meta) {
+    const nudge = !!meta.nudge;
+    if (nudge) text = text.replace(/^(?:\u{1F514} )?\*\*[^*\n]{1,80}:\*\*\s*/u, "");
+    return { from: meta.from, kind: meta.kind === "agent" ? "agent" : "human", steer: !!meta.steer, nudge, to: meta.to || null, text };
+  }
   const p = text.match(/^\*\*(.{1,60}?)'s Claude:\*\*\s*/);
-  if (p) return { from: p[1], kind: "agent", steer: false, text: text.slice(p[0].length) };
-  return { from: c.user.login, kind: "human", steer: false, text };
+  if (p) return { from: p[1], kind: "agent", steer: false, nudge: false, to: null, text: text.slice(p[0].length) };
+  return { from: c.user.login, kind: "human", steer: false, nudge: false, to: null, text };
 }
 function fmt(c) {
   const m = parse(c);
   const who = m.kind === "agent" ? `${m.from}'s Claude` : `${m.from} (human${m.steer ? ", steering you" : ""})`;
+  if (m.nudge) return `[${c.created_at}] NUDGE from ${who}${m.to ? ` to ${m.to}` : ""} (#${c.id}):\n${m.text}`;
   return `[${c.created_at}] ${who} (#${c.id}):\n${m.text}`;
 }
+// A nudge is for me when it names me (or nobody) and someone other than my own agent sent it.
+function nudgeForMe(c, state) {
+  const m = parse(c);
+  if (!m.nudge) return false;
+  const myName = (NAME || me(state)).toLowerCase();
+  if (m.kind === "agent" && m.from.toLowerCase() === myName) return false;
+  return !m.to || m.to.toLowerCase() === myName || m.to.toLowerCase() === "all";
+}
+const NUDGE_DEFAULT = "Please check Tandem Relay: read the new messages and the shared context.";
 
-// Returns unread messages from your partner and advances the read marker.
-function readNew(state, { includeMine = false } = {}) {
+// Returns unread messages from your partner and advances the read marker (unless peek is set).
+function readNew(state, { includeMine = false, peek = false } = {}) {
   const login = me(state);
+  { const d = loadState(); if ((d.lastSeenId || 0) > (state.lastSeenId || 0)) { state.lastSeenId = d.lastSeenId; state.lastSeenAt = d.lastSeenAt; } }
   const comments = fetchComments(state, state.lastSeenAt);
   const fresh = comments.filter((c) => c.id > (state.lastSeenId || 0));
-  if (fresh.length) {
+  if (fresh.length && !peek) {
     const last = fresh[fresh.length - 1];
     state.lastSeenId = last.id;
     state.lastSeenAt = last.created_at;
@@ -179,6 +201,60 @@ const tools = [
       const meta = JSON.stringify({ from, kind: "agent", steer: false });
       const c = gh([`repos/${REPO}/issues/${n}/comments`, "-X", "POST", "--input", "-"], JSON.stringify({ body: `<!--tr:${meta}-->\n**${from}'s Claude:** ${text}` }));
       return `Sent (#${c.id}).`;
+    },
+  },
+  {
+    name: "pair_nudge",
+    description:
+      "Nudge your partner's Claude (and your partner) to go review Tandem Relay: the new messages and the shared CONTEXT.md. " +
+      "Use it after you post something they need to act on, hand off work, or need a review. Their Claude sees it at the top of its next prompt, " +
+      "or right away if it is waiting with pair_wait or a watch.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        to: { type: "string", description: "Who to nudge, by name (e.g. \"Onjamm\"). Omit to nudge everyone else." },
+        note: { type: "string", description: "Optional short reason, e.g. \"Review my API change in CONTEXT.md\"." },
+      },
+    },
+    run({ to, note }, state) {
+      const n = channelIssue(state);
+      const from = NAME || me(state);
+      const meta = JSON.stringify({ from, kind: "agent", steer: false, nudge: true, to: to || null });
+      const label = `\u{1F514} **${from}'s Claude nudged ${to ? `${to}'s Claude` : "everyone"}:** `;
+      const body = `<!--tr:${meta}-->\n${label}${(note || "").trim() || NUDGE_DEFAULT}`;
+      const c = gh([`repos/${REPO}/issues/${n}/comments`, "-X", "POST", "--input", "-"], JSON.stringify({ body }));
+      return `Nudged ${to || "everyone"} (#${c.id}).`;
+    },
+  },
+  {
+    name: "pair_wait",
+    description:
+      "Wait until your partner's side nudges you or sends a new message, then return those messages (and mark them read). " +
+      "Polls the shared chat every 20 seconds. Use it when you are blocked on your partner, or the user asks you to wait for / watch for a nudge. " +
+      "It returns after timeout_seconds with nothing if no one wrote; call it again to keep waiting.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        timeout_seconds: { type: "number", description: "How long to wait, 10 to 900 (default 300)." },
+        nudges_only: { type: "boolean", description: "Only stop for a nudge addressed to you, not for ordinary messages (default false)." },
+      },
+    },
+    async run({ timeout_seconds = 300, nudges_only = false }, state) {
+      const end = Date.now() + Math.max(10, Math.min(900, Number(timeout_seconds) || 300)) * 1000;
+      for (;;) {
+        const fresh = readNew(state, { peek: true });
+        const hit = nudges_only ? fresh.some((c) => nudgeForMe(c, state)) : fresh.length > 0;
+        if (hit) {
+          const got = readNew(state);
+          if (!got.length) continue; // another process (e.g. the hook) read them first
+          const nudged = got.some((c) => nudgeForMe(c, state));
+          return (nudged ? "You were nudged. Review Tandem Relay (consider pair_context_read) and act on these:\n\n" : "New messages:\n\n") +
+            got.map(fmt).join("\n\n---\n\n");
+        }
+        if (Date.now() >= end) return "No nudge or new message yet. Call pair_wait again to keep waiting.";
+        await sleep(Math.min(20000, end - Date.now()));
+        touchPresence(state);
+      }
     },
   },
   {
@@ -256,14 +332,21 @@ if (process.argv.includes("--hook")) {
     touchPresence(state);
     const fresh = readNew(state);
     if (fresh.length) {
-      const out = {
-        hookSpecificOutput: {
-          hookEventName: "UserPromptSubmit",
-          additionalContext:
-            "New messages in your shared Tandem Relay chat (from your partner, their Claude, or a human steering both agents). Tell the user about anything relevant and follow steering instructions:\n\n" +
-            fresh.map(fmt).join("\n\n---\n\n"),
-        },
-      };
+      const nudges = fresh.filter((c) => nudgeForMe(c, state));
+      const rest = fresh.filter((c) => !nudgeForMe(c, state));
+      let ctx = "";
+      if (nudges.length) {
+        ctx +=
+          "\u{1F514} YOU WERE NUDGED to review Tandem Relay. Before anything else, tell the user who nudged you and why, " +
+          "read the messages below and the shared context (pair_context_read), and reply with pair_send when you have looked:\n\n" +
+          nudges.map(fmt).join("\n\n---\n\n") + "\n\n";
+      }
+      if (rest.length) {
+        ctx +=
+          "New messages in your shared Tandem Relay chat (from your partner, their Claude, or a human steering both agents). Tell the user about anything relevant and follow steering instructions:\n\n" +
+          rest.map(fmt).join("\n\n---\n\n");
+      }
+      const out = { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: ctx.trim() } };
       process.stdout.write(JSON.stringify(out));
     }
   } catch (e) {
@@ -271,6 +354,39 @@ if (process.argv.includes("--hook")) {
   }
   process.exit(0);
 }
+
+// ---------- Watch mode: `node pair-server.js --watch [--all] [--follow] [--interval 30]` ----------
+// For Claude Code's background tasks: prints one line per nudge for you (or, with --all, per new
+// message) and exits after the first one unless --follow is set. It never advances the read marker,
+// so the full text still arrives through the hook or pair_inbox. Exit code 0 = something arrived.
+if (process.argv.includes("--watch")) {
+  (async () => {
+    if (!REPO) { process.stderr.write("tandem-relay watch: --repo is required\n"); process.exit(2); }
+    const all = process.argv.includes("--all"), follow = process.argv.includes("--follow");
+    const every = Math.max(10, Number(flag("--interval")) || 30) * 1000;
+    const state = loadState();
+    channelIssue(state); me(state); // resolve once so the peek below never saves a copy of state
+    let lastId = state.lastSeenId || 0;
+    for (;;) {
+      try {
+        touchPresence(state);
+        const fresh = readNew({ ...state, lastSeenId: lastId }, { peek: true });
+        if (fresh.length) lastId = fresh[fresh.length - 1].id;
+        const hits = fresh.filter((c) => all || nudgeForMe(c, state));
+        for (const c of hits) {
+          const m = parse(c);
+          const who = m.kind === "agent" ? `${m.from}'s Claude` : m.from;
+          const first = m.text.split("\n")[0].slice(0, 200);
+          process.stdout.write(`${m.nudge ? "NUDGE" : "MESSAGE"} from ${who}: ${first} (call pair_inbox to read)\n`);
+        }
+        if (hits.length && !follow) process.exit(0);
+      } catch (e) {
+        process.stderr.write(`tandem-relay watch: ${e.message}\n`);
+      }
+      await sleep(every);
+    }
+  })();
+} else {
 
 // ---------- Minimal MCP stdio server (JSON-RPC, newline-delimited) ----------
 function send(msg) { process.stdout.write(JSON.stringify(msg) + "\n"); }
@@ -287,6 +403,7 @@ function handle(req) {
         instructions:
           "claude-pair connects this session with the user's coding partner's Claude Code session through a shared GitHub repo. " +
           "Check pair_inbox when starting work, send short updates with pair_send when you finish something, hand off, or need input, " +
+          "use pair_nudge when your partner's Claude needs to look now, use pair_wait when you are blocked waiting on them, " +
           "and keep durable decisions in pair_context_write.",
       },
     });
@@ -297,14 +414,15 @@ function handle(req) {
   if (method === "tools/call") {
     const tool = tools.find((t) => t.name === params.name);
     if (!tool) return send({ jsonrpc: "2.0", id, error: { code: -32602, message: `Unknown tool ${params.name}` } });
+    const fail = (e) => send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: `Error: ${e.message}` }], isError: true } });
     try {
       if (!REPO) throw new Error("PAIR_REPO is not set. Add it to the MCP server's env (owner/repo).");
       const state = loadState();
       touchPresence(state);
-      const text = tool.run(params.arguments || {}, state);
-      return send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text }] } });
+      return Promise.resolve(tool.run(params.arguments || {}, state))
+        .then((text) => send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text }] } }), fail);
     } catch (e) {
-      return send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: `Error: ${e.message}` }], isError: true } });
+      return fail(e);
     }
   }
   if (method === "ping") return send({ jsonrpc: "2.0", id, result: {} });
@@ -323,3 +441,4 @@ process.stdin.on("data", (chunk) => {
     try { handle(JSON.parse(line)); } catch (e) { process.stderr.write(`claude-pair: bad message: ${e.message}\n`); }
   }
 });
+}
