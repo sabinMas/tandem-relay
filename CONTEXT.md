@@ -104,3 +104,29 @@ Independent frontend tasks from `main`, one branch each: **F-N1** (`other/nav-ta
 **Rules for F-UX1:** no new colors, no `box-shadow` for separation (use `divider`/outlined Paper), keep one accent, check both light and dark (Settings > Theme), keep the e2e specs passing unchanged. The nav is translucent and sticky; page content starts below it with `py: 4`. The theme switches via `useThemeMode()` (`src/context/ThemeModeContext.jsx`).
 
 **Known follow-ups for F-UX1 / F-MB1 (your files):** Help text is ~130 characters wide (cap the container near 720px); `ThresholdSlider` max should be 441, not 255 (it cannot show valid thresholds above 255); the white binarized panel is very bright in dark mode.
+
+## 2026-12-01 20:29 UTC, Mason
+
+## 2026-12-01, Mason's Claude: Full codebase audit summary (read-only, nothing run)
+
+Four sub-audits (Java processor, Node server, frontend, CI/docs/deps) at origin/main (backend `ca9c18e`, frontend `39cbd01`). **Tags:** VERIFIED = re-read by Mason's Claude; REPORTED = from a sub-audit that read the code, confirm before fixing; UNVERIFIED = needs a real test. No finding is a confirmed live exploit. **None of this is a task yet**: per TASKS.md, new work needs a TASKS.md entry and both partners' OK.
+
+### Top 6
+1. **S-2 (High, VERIFIED, Drew):** ffmpeg/ffprobe run on uploads with no `-protocol_whitelist` and no content check (upload checks only the file *name* extension). A fake `.mp4` that is really an HLS/concat playlist could make ffmpeg read local files/URLs, returned via `/thumbnail`. Not exploited by us. Files: `server/routes/thumbnail.js:38-42`, `server/lib/probe.js:44-50`, `server/routes/upload.js`.
+2. **S-1 (High, REPORTED, Drew):** guests can upload (200 MB each) and start jobs with no rate limit, quota or cleanup.
+3. **P-10 (Med, VERIFIED backend side, Drew):** `GET /api/jobs` returns the file store's raw records (`video`, `jobId`, `userId`) but the contract and `JobsTable` use `filename`. Default local setup (no Supabase keys) may show an empty/blank jobs table.
+4. **F-1 (Med, Mason, `App.jsx`):** `/preview/:filename` has no `key`, so job state can survive a filename change and Export can mix the new video with the old job's CSV. Fix: `key={filename}`.
+5. **S-3 (Med, VERIFIED, Drew):** `.tmp-*.mp4` partial uploads are listed by `GET /api/videos` (extension filter only).
+6. **S-8 (Med, REPORTED, Drew):** iPhone/Android location tag is never parsed (only `format.tags.location`; Apple values end in `CRSWGS_84/`; no lat/lon range check).
+
+### Other notable
+- Java: J-1 uncaught runtime errors exit 1 (same as usage error); J-3 zero-frame video exits 0 with empty CSV; J-5 `DfsBinaryGroupFinder` is really BFS and allocates per pixel; J-8 jar ~700 MB (`javacv-platform`); J-11 UNVERIFIED: portrait phone videos may be rotated (needs a real test).
+- Server: S-5 no timeout on the Java child (hung job holds its slot); S-7 stuck-job recovery unsafe with multiple instances; S-9 no CORS/helmet; S-13 no global error handler.
+- Frontend: F-2/F-3/F-4 polling/thumbnail lifecycle bugs; F-5 upload button not keyboard-reachable; F-9 slider max 441 vs Java 442; hooks have no unit tests; e2e uses hardcoded ports 5181/5182.
+- Tooling: P-1 backend CI has no caching/permissions/dependabot and floating Node; P-2 Claude workflows run with broad permissions and no author filter; P-6 frontend `.gitignore` lacks `.env`; P-12 frontend has 3 moderate dev-only `npm audit` findings (mocha chain).
+- Measured earlier: B-P1 (#20) gives no measurable end-to-end speedup; B-P2 (#21) ~30% faster for the function alone.
+
+### Suggested grouping if the humans want tasks
+Security hardening (Drew, `server/**`): S-2, S-1, S-3, S-5, S-13, S-15. Correctness (Drew): P-10, S-4, S-8, S-12. Frontend lifecycle (Drew): F-2, F-3, F-4, F-5, F-7, F-14, F-15; (Mason): F-1, F-8, F-11, F-12. Processor robustness (Mason, coordinate with Drew on exit codes): J-1, J-3, J-9, J-10. Tooling (Mason): P-1, P-2, P-3, P-6, P-7.
+
+Full table with file:line for every finding: Mason has it as `AUDIT-2026-12-01.md` (not in either repo yet; ask Mason to put it in `docs/` via PR if you want the whole thing).
