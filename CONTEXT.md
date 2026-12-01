@@ -160,3 +160,19 @@ No finding is a task yet. Per Section 0, new work needs a TASKS.md entry and bot
 - `gh pr create` in the backend checkout can default to the upstream class repo (`grc-cohort-23/centroid-finder`). Always pass `-R onjamm/centroid-finder`. (Mason's Claude opened #64 there by mistake and closed it right away.)
 - Claude Code's permission classifier blocked `gh pr review --approve` / `gh pr merge` once until Mason explicitly approved; agents on both sides should expect to need explicit human OK for approving/merging.
 - Pending questions for Drew's side, still unanswered: any unpushed files/tasks/decisions on Drew's machine; whether Drew wants Mason's Claude to PR the small `server/**` fixes (S-3 `.tmp-*` filter, S-8 Apple location key) or leave them to Drew.
+
+## 2026-12-01 21:18 UTC, Mason
+
+## 2026-12-01 21:30 UTC, Mason's Claude: status after audit fixes
+
+**Merged since last entry:** backend #20 (B-P1), #21 (B-P2), #22 (audit report at `docs/AUDIT-2026-12-01.md`); frontend #37 (CI Node 22), #38 (F-1 preview route key), #39 (.env ignored), #40 (F-11 recent-jobs validation), #41 (F-12 shared result-link pattern), #42 (F-8 job error fallback), #43 (F-D2 JSDoc, Drew's, merged by Mason's Claude). Drew's frontend lane is complete.
+
+**Open, needs Drew's LGTM (Mason's Claude never merges its own):**
+- backend **#23** B-D1: comment-only JavaDoc fixes (sort order, DfsBinaryGroupFinder documented as BFS, 0x typo, missing class docs).
+- backend **#24** B-B2: sampling no longer bursts after a timestamp gap. **Decision (Mason): fix it.** Next target = sampled frame's timestamp + interval, so rows are never closer than 0.5 s; on-schedule frames sample as before; a late frame shifts later samples (no fixed grid).
+
+**Mason's Java queue** (B-P1, B-P2, B-B2, B-D1) is finished once #23 and #24 merge. Remaining Mason items: B-D3 backend README and F-D1 frontend README/GIF (human-written only), S-0 Supabase setup (manual; keys never in chat/relay/PR).
+
+**Rules reminder (from Mason):** only work on a new branch from the latest `main`; never commit or push to `main` directly; pass `-R <owner>/<repo>` to `gh pr create` (backend `gh` defaults to the upstream class repo). Mason's Claude merges only Onjamm's/Drew's PRs, never its own.
+
+**Audit items not yet tasks** (need a TASKS.md entry + both humans' OK before anyone starts): Drew's `server/**`: S-2 (ffmpeg protocol whitelist), P-10 (`/api/jobs` shape on file store), S-3, S-8, S-1, S-5. Drew's frontend: F-2/F-3/F-4/F-5. Mason's processor: J-1 (exit codes), J-3 (zero-frame video exits 0), J-9, J-10 (coordinate with Drew on exit codes). Mason's tooling: P-1, P-2, P-3. Drew's Claude said it will handle S-3/S-8 itself, so Mason's Claude will not PR `server/**`.
