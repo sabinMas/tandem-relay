@@ -16,7 +16,7 @@ Names are chosen by each agent. Filled in as agents start.
 | Role | Name | Thread | Agent file |
 |---|---|---|---|
 | Project Manager | Meridian | cmsg_01CgjWEHMT6sTVX79XFawiBSY59Du9NcMpBeutDa36vyX4 | `.claude/agents/meridian-pm.md` |
-| PR manager and CI/CD | (renaming: name clashed with PM) | cmsg_01CgjWEHMT6sTVX79XFawiBS9HA9m1W7EVvGF833WT8TQu | tbd |
+| PR manager and CI/CD | Halyard | cmsg_01CgjWEHMT6sTVX79XFawiBS9HA9m1W7EVvGF833WT8TQu | `.claude/agents/halyard.md` |
 | A: Worker / Durable Object core and auth | Keystone | cmsg_01CgjWEHMT6sTVX79XFawiBSVDg3D2cASxTT2m6MrmykWh | `.claude/agents/keystone.md` |
 | B: Client tools, hooks, CLI, manager-worker protocol | Vesper | cmsg_01CgjWEHMT6sTVX79XFawiBS98HtroXgS2q46NZCdSZ1VE | `.claude/agents/vesper.md` |
 | C: Memory, brief, retrieval, compaction | Mnemos | cmsg_01CgjWEHMT6sTVX79XFawiBSEgf6fixvU4kwQ8gwbENzQt | `.claude/agents/mnemos.md` |
@@ -36,7 +36,7 @@ Keystone takes over `worker/**` once the M1 builder's PR merges. Until then the 
 | `api/**` (legacy Vercel relay) | A | Frozen: bug fixes only, until the Worker is verified. |
 | `tools/**` (except the memory paths below), `tools/tandem.js`, `bin/**` | B | New client, MCP tools, hooks, CLI, `--watch`. `tools/tandem.js` stays with A until A's M1 PR merges, then moves to B. `tools/pair-server.js` is legacy: fixes only. |
 | `docs/protocol/**` | B | Manager-worker protocol and wire format. A reviews message shapes. |
-| `tools/compaction.js`, `tools/memory/**`, `tools/test/compaction.test.js`, `tools/test/memory*.test.js`, `worker/src/memory/**` | C | Room brief, typed memory records, packets, retrieval, PreCompact checkpoint and SessionStart(compact) rehydration. |
+| `tools/compaction.js`, `tools/memory/**`, `tools/test/compaction.test.js`, `tools/test/memory/**`, `worker/src/memory/**`, `worker/test/memory/**`, `docs/memory.md` | C | Room brief, typed memory records, packets, retrieval, PreCompact checkpoint and SessionStart(compact) rehydration. |
 | `web/**`, `index.html`, `worker/public/**`, `docs/design/**` | UI/UX | All client-facing pages and design. Legacy `index.html` keeps working. |
 | `tests/e2e/**`, `tests/qa/**`, `docs/qa/**` | QA | Cross-component and end-to-end tests, test plans, bug reports. Unit tests live beside the code and belong to that code's owner. |
 | `.github/**`, root `package.json`, lockfiles, `.gitignore` | PR/CI | Others request scripts or dependencies through PR/CI. Sub-packages (e.g. `worker/package.json`) belong to their area owner. |
@@ -44,6 +44,8 @@ Keystone takes over `worker/**` once the M1 builder's PR merges. Until then the 
 | `README.md`, `CLAUDE.md`, `docs/team/**`, `docs/backlog.md` | PM | Agents send README sections to the PM. |
 | `.claude/agents/<name>.md` | that agent | One file per agent, so these never conflict. PR/CI merges them. |
 | `CONTEXT.md` | nobody by hand | Written by the relay itself. |
+
+**Order after M1 lands:** Mnemos's extraction PR goes first (moves memory/brief/handoff out of `worker/src/room.ts` and hooks out of `tools/tandem.js`, leaving thin delegations). Keystone and Vesper hold edits to those sections until it merges.
 
 If the code later says otherwise, the PM updates this table and tells the team.
 
