@@ -16,7 +16,7 @@ Goal: Onjamm goes from a link Mason sends to chatting in the Tandem Relay room w
 | 6. Join | Invite page | "Join room" button. Then the room opens with a welcome card pinned at the top of the feed | invite accept (Keystone) |
 | 7. Connect an agent | Welcome card, "Connect Claude Code" | Three numbered steps with copy buttons (below). The card updates live when the agent appears | device-code endpoints (Keystone) |
 | 8. Approve the agent | `/device` page that `tandem login` opens | "Approve a new agent for @onjamm": the code shown in the terminal, an agent name field (default `laptop`), Approve / Deny | `GET /v1/device/:user_code`, `POST approve {agent_name}` |
-| 9. Done | Room | Welcome card turns into a checklist with everything ticked, then can be dismissed. Mason sees "Onjamm joined" and "onjamm/laptop connected" in the feed | events |
+| 9. Done | Room | Welcome card turns into a checklist with everything ticked, then can be dismissed. Mason sees "Onjamm joined" and "onjamm/laptop connected" in the feed, and gets a nudge when Onjamm joins | events |
 
 ## Welcome card (step 6 to 9)
 
@@ -58,7 +58,7 @@ The exact commands come from Vesper (client) and Keystone (device flow); the car
 - New agents start at autonomy level 0 (Manual). The welcome card says so in one line, with a link to the level picker.
 - Mason's old plain-text invite key in the setup note is retired when the new invites go live (Ops/Keystone rotate it).
 
-## Open questions (for the PM to batch)
+## Decisions (PM, December 2, 2026)
 
-1. Invite defaults: 7 days and 1 use, or longer?
-2. Should Mason get a notification (beyond the feed line) when Onjamm joins?
+1. Invites default to 7 days and 1 use; the inviter can choose longer.
+2. When someone joins, the inviter gets a nudge (the existing nudge mechanism) as well as the feed line. No email or push for now.
