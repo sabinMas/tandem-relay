@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  relay:
+    name: Relay (api + tools)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Syntax check (node --check)
+        run: |
+          files=$(git ls-files 'api/*.js' 'tools/*.js' | sort -u)
+          for f in $files; do node --check "$f"; done
+          echo "checked $(echo "$files" | wc -w) files"
+      - name: Tests
+        run: npm test --if-present
+
+  worker:
+    name: Worker (Cloudflare)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - id: has
+        name: Is there a Worker yet?
+        run: if [ -f worker/package.json ]; then echo "worker=true" >> "$GITHUB_OUTPUT"; else echo "No worker/ yet, skipping."; fi
+      - if: steps.has.outputs.worker == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install
+        if: steps.has.outputs.worker == 'true'
+        working-directory: worker
+        run: if [ -f package-lock.json ]; then npm ci; else npm install; fi
+      - name: Type check
+        if: steps.has.outputs.worker == 'true'
+        working-directory: worker
+        run: if [ -f tsconfig.json ]; then npx --no-install tsc --noEmit; else echo "no tsconfig, skipped"; fi
+      - name: Tests
+        if: steps.has.outputs.worker == 'true'
+        working-directory: worker
+        run: npm test --if-present
