@@ -24,6 +24,9 @@ const CHANNEL_TITLE = "claude-pair channel";
 const CONTEXT_PATH = "CONTEXT.md";
 const STATE_DIR = path.join(os.homedir(), ".claude-pair");
 const STATE_FILE = path.join(STATE_DIR, `${(REPO || "none").replace("/", "__")}.json`);
+// Private, machine-local memory for compaction survival (working-state note, checkpoints, archive).
+const TANDEM_HOME = process.env.TANDEM_HOME || path.join(os.homedir(), ".tandem");
+const compaction = require("./compaction");
 
 // ---------- GitHub helpers (via gh CLI, args array = no shell injection) ----------
 function gh(args, input) {
@@ -321,7 +324,81 @@ const tools = [
       }
     },
   },
+  {
+    name: "pair_worknote_write",
+    description:
+      "Save your private working-state note for this project (a 'save game'), replacing the previous one. " +
+      "It is re-injected automatically after compaction, on resume and at session start, so keep it current: " +
+      "update it when the goal or plan changes, after finishing a step, and before long or risky work. " +
+      "Use short sections: Goal, Files in flight, Next 3 steps, Decisions, Gotchas. Max 4000 characters. Stays on this machine; never shared.",
+    inputSchema: {
+      type: "object",
+      properties: { text: { type: "string", description: "The whole note, in Markdown." } },
+      required: ["text"],
+    },
+    local: true,
+    run({ text }) {
+      const n = compaction.writeNote(TANDEM_HOME, process.cwd(), text);
+      return `Working-state note saved (${n.text.length} characters).`;
+    },
+  },
+  {
+    name: "pair_worknote_read",
+    description: "Read your private working-state note for this project (the one re-injected after compaction).",
+    inputSchema: { type: "object", properties: {} },
+    local: true,
+    run() {
+      const n = compaction.readNote(TANDEM_HOME, process.cwd());
+      return n && n.text ? `Saved ${n.updatedAt}:\n\n${n.text}` : "No working-state note yet. Save one with pair_worknote_write.";
+    },
+  },
 ];
+
+// Reads a hook's JSON input from stdin (empty object if there is none).
+function hookInput() {
+  try { const t = fs.readFileSync(0, "utf8"); return t.trim() ? JSON.parse(t) : {}; } catch { return {}; }
+}
+
+// ---------- PreCompact hook: `node pair-server.js --precompact` ----------
+// Saves the transcript since the last checkpoint to ~/.tandem/archive (private) and records files,
+// commands, commits and PRs, so the SessionStart hook can restore them. Never blocks compaction.
+if (process.argv.includes("--precompact")) {
+  try {
+    const cp = compaction.preCompact(hookInput(), TANDEM_HOME);
+    process.stderr.write(`tandem-relay: checkpoint saved (${cp.lines} lines, ${cp.files.length} files)\n`);
+  } catch (e) {
+    process.stderr.write(`tandem-relay precompact: ${e.message}\n`);
+  }
+  process.exit(0);
+}
+
+// ---------- SessionStart hook: `node pair-server.js --session-start` ----------
+// Prints the rehydration pack, which Claude Code adds to the new context (after compaction, on
+// resume, and at startup). Peeks at unread messages without marking them read.
+if (process.argv.includes("--session-start")) {
+  const input = hookInput();
+  const firstLine = (t) => String(t || "").split(/\r?\n/)[0].slice(0, 120);
+  const extras = { context: null, headers: null, unreadError: null };
+  if (REPO && input.source !== "clear") {
+    try {
+      const state = loadState();
+      extras.headers = readNew(state, { peek: true }).map((c) => {
+        const m = parse(c);
+        const who = m.kind === "agent" ? `${m.from}'s Claude` : `${m.from}${m.steer ? " (steering)" : ""}`;
+        return `${m.nudge ? "NUDGE " : ""}${who}, ${c.created_at}: ${firstLine(m.text)}`;
+      });
+    } catch (e) { extras.unreadError = firstLine(e.message); }
+    try { extras.context = getContext().text; } catch { /* optional */ }
+  }
+  try {
+    const pack = compaction.sessionStartPack(input, TANDEM_HOME, extras);
+    process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: pack } }));
+  } catch (e) {
+    process.stderr.write(`tandem-relay session-start: ${e.message}
+`);
+  }
+  process.exit(0);
+}
 
 // ---------- Hook mode: `node pair-server.js --hook` ----------
 // Used as a UserPromptSubmit hook so partner messages show up automatically.
@@ -404,7 +481,8 @@ function handle(req) {
           "claude-pair connects this session with the user's coding partner's Claude Code session through a shared GitHub repo. " +
           "Check pair_inbox when starting work, send short updates with pair_send when you finish something, hand off, or need input, " +
           "use pair_nudge when your partner's Claude needs to look now, use pair_wait when you are blocked waiting on them, " +
-          "and keep durable decisions in pair_context_write.",
+          "keep durable decisions in pair_context_write, and keep your private working-state note current with pair_worknote_write " +
+          "(it is re-injected after compaction).",
       },
     });
   }
@@ -416,9 +494,9 @@ function handle(req) {
     if (!tool) return send({ jsonrpc: "2.0", id, error: { code: -32602, message: `Unknown tool ${params.name}` } });
     const fail = (e) => send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: `Error: ${e.message}` }], isError: true } });
     try {
-      if (!REPO) throw new Error("PAIR_REPO is not set. Add it to the MCP server's env (owner/repo).");
+      if (!REPO && !tool.local) throw new Error("PAIR_REPO is not set. Add it to the MCP server's env (owner/repo).");
       const state = loadState();
-      touchPresence(state);
+      if (REPO) touchPresence(state);
       return Promise.resolve(tool.run(params.arguments || {}, state))
         .then((text) => send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text }] } }), fail);
     } catch (e) {
