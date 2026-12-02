@@ -40,7 +40,7 @@ function sessionUser(req) {
   if (!payload || !sig || !safeEq(sig, hmac(payload))) return null;
   try {
     const d = JSON.parse(Buffer.from(payload, "base64url").toString());
-    if (d.e < Date.now() || !(d.n in users())) return null;
+    if (d.e < Date.now() || !Object.hasOwn(users(), d.n)) return null;
     return d.n;
   } catch { return null; }
 }

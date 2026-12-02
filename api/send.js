@@ -12,7 +12,7 @@ module.exports = async (req, res) => {
   try {
     if (nudge) {
       const target = to ? String(to) : null;
-      if (target && !(target in users())) return json(res, 400, { error: "unknown person" });
+      if (target && !Object.hasOwn(users(), target)) return json(res, 400, { error: "unknown person" });
       return json(res, 200, { message: await postNudge(me, target, t) });
     }
     if (!t) return json(res, 400, { error: "empty" });
