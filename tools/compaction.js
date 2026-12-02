@@ -82,7 +82,7 @@ function extractSignals(entries) {
         if (b.name === "Bash" || b.name === "PowerShell") {
           const cmd = String(inp.command || "").trim();
           if (cmd) {
-            const short = cmd.split("\n")[0].slice(0, 160);
+            const short = cmd.split("\n")[0].replace(/^cd \S+ && /, "").slice(0, 160);
             if (s.commands.length >= LIMITS.commands) s.commands.shift(); // keep the most recent
             s.commands.push(short);
           }
