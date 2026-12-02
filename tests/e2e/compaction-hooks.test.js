@@ -68,7 +68,7 @@ test("compaction round trip: worknote + checkpoint + unread headers come back af
 
 // QA-008 (medium): the private transcript archive is written with default permissions
 // (world-readable under a 022 umask). Transcripts can hold secrets; use 0700 dirs / 0600 files.
-test("transcript archive is private to the user", { ...opts, todo: process.platform !== "win32" && "QA-008" }, async () => {
+test("transcript archive is private to the user", { ...opts, skip: opts.skip || (process.platform === "win32" && "POSIX permissions only") }, async () => {
   const archive = path.join(mason.home, ".tandem", "archive");
   const files = [];
   (function walk(d) { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); e.isDirectory() ? walk(p) : files.push(p); } })(archive);
