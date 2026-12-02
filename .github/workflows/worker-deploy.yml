@@ -1,0 +1,52 @@
+# Deploys the Cloudflare Worker in worker/.
+# - Staging: automatically on every push to main that touches worker/.
+# - Production: only by hand (Actions > Worker deploy > Run workflow > production),
+#   gated by the "production" GitHub environment, which requires Mason's approval.
+# Needs repository secrets CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID, and an
+# [env.staging] block in worker/wrangler.toml (or wrangler.jsonc). Free tier only.
+name: Worker deploy
+
+on:
+  push:
+    branches: [main]
+    paths: ['worker/**', '.github/workflows/worker-deploy.yml']
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Where to deploy
+        type: choice
+        options: [staging, production]
+        default: staging
+
+permissions:
+  contents: read
+
+concurrency:
+  group: worker-deploy-${{ github.event.inputs.target || 'staging' }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy to ${{ github.event.inputs.target || 'staging' }}
+    runs-on: ubuntu-latest
+    if: ${{ github.ref == 'refs/heads/main' }}
+    environment: ${{ github.event.inputs.target || 'staging' }}
+    defaults:
+      run:
+        working-directory: worker
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install
+        run: if [ -f package-lock.json ]; then npm ci; else npm install; fi
+      - name: Tests
+        run: npm test --if-present
+      - name: Deploy
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: worker
+          command: ${{ (github.event.inputs.target || 'staging') == 'production' && 'deploy' || 'deploy --env staging' }}
