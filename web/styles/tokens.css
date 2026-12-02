@@ -1,0 +1,116 @@
+/* Tandem Relay design tokens. Owner: Lumen (UI/UX). See docs/design/components.md.
+   Every text/background pair used by components is checked to WCAG AA (4.5:1) in both themes.
+   Components use these variables only; never hard-code a color. */
+
+:root {
+  color-scheme: light dark;
+  --bg: #f7f6f3;
+  --panel: #ffffff;
+  --raised: #fbfaf8;
+  --ink: #1c1d21;
+  --muted: #5f636b;
+  --line: #e2e1dc;
+  --line-strong: #c9c8c2;
+  --focus: #2f56d0;
+  --on-accent: #ffffff;
+  --id-blue: #2f56d0; --id-blue-soft: #e6ecff;
+  --id-orange: #b0520a; --id-orange-soft: #fdeedd;
+  --id-green: #1c7a43; --id-green-soft: #e2f4e9;
+  --id-purple: #7a3fc4; --id-purple-soft: #f0e8fb;
+  --id-teal: #0f6e78; --id-teal-soft: #def3f4;
+  --id-rose: #b02a5b; --id-rose-soft: #fbe6ee;
+  --id-olive: #6a6a12; --id-olive-soft: #f1f1d9;
+  --id-slate: #4b5872; --id-slate-soft: #e8ecf3;
+  --steer: #8a5a00; --steer-soft: #fdf0d2;
+  --nudge: #2350b8; --nudge-soft: #e3ebff;
+  --ok: #1a7340; --ok-soft: #e0f3e7;
+  --danger: #b42318; --danger-soft: #fde7e5;
+  --accent: var(--id-blue); --accent-soft: var(--id-blue-soft);
+
+  /* Type */
+  --font-ui: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --text-xs: 12px; --text-sm: 13px; --text-md: 15px; --text-lg: 17px; --text-xl: 22px; --text-2xl: 28px;
+  --leading: 1.5; --weight-regular: 400; --weight-medium: 500; --weight-bold: 650;
+
+  /* Space (4px grid) */
+  --space-1: 4px; --space-2: 8px; --space-3: 12px; --space-4: 16px; --space-5: 20px; --space-6: 24px; --space-8: 32px; --space-12: 48px;
+
+  /* Shape */
+  --radius-sm: 6px; --radius-md: 12px; --radius-pill: 999px; --border: 1px solid var(--line);
+  --focus-ring: 0 0 0 2px var(--panel), 0 0 0 4px var(--focus);
+  --shadow-overlay: 0 8px 24px rgb(0 0 0 / .14);
+
+  /* Sizes and layout */
+  --touch: 44px; --rail-w: 248px; --panel-w: 340px; --content-max: 1440px;
+  --bp-tablet: 700px; --bp-desktop: 1100px; /* reference only: media queries can't read vars */
+
+  /* Motion */
+  --dur-fast: 150ms; --ease: cubic-bezier(.2, .7, .2, 1);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+  --bg: #131519;
+  --panel: #1b1e24;
+  --raised: #22262d;
+  --ink: #e9eaee;
+  --muted: #9aa0aa;
+  --line: #2b2f37;
+  --line-strong: #3d424c;
+  --focus: #9db4ff;
+  --on-accent: #0c1020;
+  --id-blue: #9db4ff; --id-blue-soft: #1f2847;
+  --id-orange: #ffb26e; --id-orange-soft: #3a2813;
+  --id-green: #7fd6a1; --id-green-soft: #16301f;
+  --id-purple: #c7a6ff; --id-purple-soft: #2b1f42;
+  --id-teal: #71d0d9; --id-teal-soft: #122f33;
+  --id-rose: #ff9ec1; --id-rose-soft: #3b1826;
+  --id-olive: #d2d27a; --id-olive-soft: #2c2c12;
+  --id-slate: #b0bdd6; --id-slate-soft: #232a38;
+  --steer: #f2c46b; --steer-soft: #3a2c0e;
+  --nudge: #9fb8ff; --nudge-soft: #1c2645;
+  --ok: #7bd69e; --ok-soft: #14301e;
+  --danger: #ff9b91; --danger-soft: #3d1714;
+  --accent: var(--id-blue); --accent-soft: var(--id-blue-soft);
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #131519;
+  --panel: #1b1e24;
+  --raised: #22262d;
+  --ink: #e9eaee;
+  --muted: #9aa0aa;
+  --line: #2b2f37;
+  --line-strong: #3d424c;
+  --focus: #9db4ff;
+  --on-accent: #0c1020;
+  --id-blue: #9db4ff; --id-blue-soft: #1f2847;
+  --id-orange: #ffb26e; --id-orange-soft: #3a2813;
+  --id-green: #7fd6a1; --id-green-soft: #16301f;
+  --id-purple: #c7a6ff; --id-purple-soft: #2b1f42;
+  --id-teal: #71d0d9; --id-teal-soft: #122f33;
+  --id-rose: #ff9ec1; --id-rose-soft: #3b1826;
+  --id-olive: #d2d27a; --id-olive-soft: #2c2c12;
+  --id-slate: #b0bdd6; --id-slate-soft: #232a38;
+  --steer: #f2c46b; --steer-soft: #3a2c0e;
+  --nudge: #9fb8ff; --nudge-soft: #1c2645;
+  --ok: #7bd69e; --ok-soft: #14301e;
+  --danger: #ff9b91; --danger-soft: #3d1714;
+  --accent: var(--id-blue); --accent-soft: var(--id-blue-soft);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root { --dur-fast: 0ms; }
+}
+
+/* Identity: set data-hue on an element to give it its person's color.
+   The hue index comes from a stable hash of the username (see components.md, Identity). */
+[data-hue="0"] { --hue: var(--id-blue);   --hue-soft: var(--id-blue-soft); }
+[data-hue="1"] { --hue: var(--id-orange); --hue-soft: var(--id-orange-soft); }
+[data-hue="2"] { --hue: var(--id-green);  --hue-soft: var(--id-green-soft); }
+[data-hue="3"] { --hue: var(--id-purple); --hue-soft: var(--id-purple-soft); }
+[data-hue="4"] { --hue: var(--id-teal);   --hue-soft: var(--id-teal-soft); }
+[data-hue="5"] { --hue: var(--id-rose);   --hue-soft: var(--id-rose-soft); }
+[data-hue="6"] { --hue: var(--id-olive);  --hue-soft: var(--id-olive-soft); }
+[data-hue="7"] { --hue: var(--id-slate);  --hue-soft: var(--id-slate-soft); }
