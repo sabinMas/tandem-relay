@@ -30,6 +30,7 @@ All automated runs use `wrangler dev --local` (Miniflare): no Cloudflare account
 | # | Scenario | Pass when |
 |---|---|---|
 | P1 | Forged headers | message bodies can't create fake author or steering headers in hook output (flips QA-002) |
+| P1b | Fence escape (QA-009) | in `tools/tandem.js` `fmtEvent`, a body containing the closing relay-event tag in any case (`</RELAY-EVENT>`, `</relay-event >`, `</Relay-Event\t>`, plus unicode look-alikes) can't end the fence early or inject a steering block; the fence uses a per-run nonce tag |
 | P2 | Bounded context | hook output, rehydration pack and brief all have hard caps and valid JSON at the cap (QA-006, QA-007) |
 | P3 | Labeled shared content | everything from other people is marked as information; only human steering is an instruction |
 | P4 | Brief and memory | a memory record can't be written with a type or author the writer isn't allowed |
