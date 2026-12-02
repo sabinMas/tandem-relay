@@ -182,7 +182,7 @@ async function roomRoute(req: Request, env: Env, caller: Caller, slug: string, s
   if (sub === "/presence" && m === "GET") return json({ presence: await stub.presence() });
 
   if (sub === "/memory" && m === "GET")
-    return json(await stub.memorySearch(p, { q: qp.get("q") || undefined, kind: qp.get("kind") || undefined, status: qp.get("status") || undefined, limit: Number(qp.get("limit")) || undefined }));
+    return json(await stub.memorySearch(p, { q: qp.get("q") || undefined, kind: qp.get("kind") || undefined, status: qp.get("status") || undefined, limit: Number(qp.get("limit")) || undefined, cursor: Number(qp.get("cursor")) || undefined }));
   if (sub === "/memory" && m === "POST") return json(await stub.memoryWrite(p, await readJson(req)), 201);
   em = sub.match(/^\/memory\/(\d+)\/status$/);
   if (em && m === "POST") return json(await stub.memoryStatus(p, Number(em[1]), String((await readJson(req)).status || "")));

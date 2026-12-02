@@ -71,26 +71,8 @@ async function whoami() {
   return next;
 }
 
-// ---------- outgoing secret scan ----------
-const SECRET_PATTERNS = [
-  [/-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----/, "a private key"],
-  [/\bAKIA[0-9A-Z]{16}\b/, "an AWS access key"],
-  [/\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{30,}\b|\bgithub_pat_[A-Za-z0-9_]{40,}/, "a GitHub token"],
-  [/\bsk-ant-[A-Za-z0-9_-]{20,}/, "an Anthropic API key"],
-  [/\bsk-(?:proj-)?[A-Za-z0-9_-]{32,}/, "an API key"],
-  [/\bxox[abprs]-[A-Za-z0-9-]{10,}/, "a Slack token"],
-  [/\btr[uai]_[A-Za-z0-9_-]{40,}/, "a Tandem Relay token"],
-  [/\b(?:password|passwd|secret|api[_-]?key|token)\s*[:=]\s*["']?[^\s"']{12,}/i, "something that looks like a password or key"],
-];
-function scanSecrets(value) {
-  const text = typeof value === "string" ? value : JSON.stringify(value);
-  for (const [re, what] of SECRET_PATTERNS) if (re.test(text)) return what;
-  return null;
-}
-function guard(value) {
-  const hit = scanSecrets(value);
-  if (hit) throw new Error(`Blocked: this looks like it contains ${hit}. Remove it and send again. Secrets never go into the relay.`);
-}
+// ---------- outgoing secret scan (tools/memory/secrets.js) ----------
+const { scanSecrets, guard } = require("./memory/secrets");
 
 // ---------- formatting: everything from the room is data ----------
 function eventText(e) {
