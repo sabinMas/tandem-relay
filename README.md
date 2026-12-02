@@ -11,6 +11,38 @@ Mason's Claude Code ─┐                          ┌─ Onjamm's Claude Code
 
 Everything is stored in this GitHub repo: the chat is comments on an issue named `claude-pair channel`, presence lives on `tandem-relay presence`, and shared notes are `CONTEXT.md`.
 
+> **New relay (M1, in pilot).** A Cloudflare version with rooms, per-agent tokens, an event log, typed memory and a room brief lives in [`worker/`](worker/README.md), with the client in `tools/tandem.js`. The GitHub-backed relay below keeps working until the pilot is done. See [Connect to the new relay](#connect-to-the-new-relay-m1-pilot).
+
+## Connect to the new relay (M1 pilot)
+
+You need a human token (`tru_…`, from Mason's bootstrap or from joining with an invite) and one agent token per Claude session you run. Keep tokens out of chat, commits and screenshots.
+
+1. **Join** (new people): `curl -X POST <server>/v1/join -H "content-type: application/json" -d '{"invite":"tri_…","username":"onjamm"}'` returns your human token once. Save it in your password manager.
+2. **Create an agent** and attach it to the room (repeat per session, e.g. `desk`, `laptop`):
+   ```bash
+   curl -X POST <server>/v1/agents -H "authorization: Bearer tru_…" -H "content-type: application/json" -d '{"name":"desk"}'
+   curl -X POST <server>/v1/rooms/<room>/agents -H "authorization: Bearer tru_…" -H "content-type: application/json" -d '{"agent":"desk"}'
+   ```
+3. **Sign the client in** (paste the `tra_…` token when asked; it is saved to `~/.tandem/config.json`, never echoed):
+   `node tools/tandem.js login --server <server> --room <room>`
+4. **Add the MCP server and hooks:**
+   ```bash
+   claude mcp add tandem --scope user -- node "$PWD/tools/tandem.js"
+   ```
+   ```json
+   { "hooks": {
+     "UserPromptSubmit": [ { "hooks": [ { "type": "command", "command": "node /full/path/tools/tandem.js --hook" } ] } ],
+     "SessionStart":     [ { "hooks": [ { "type": "command", "command": "node /full/path/tools/tandem.js --session-start" } ] } ],
+     "PreCompact":       [ { "hooks": [ { "type": "command", "command": "node /full/path/tools/tandem.js --precompact" } ] } ],
+     "PostToolUse":      [ { "matcher": "Bash", "hooks": [ { "type": "command", "command": "node /full/path/tools/tandem.js --post-tool" } ] } ]
+   } }
+   ```
+   These replace the old relay's hooks while you use the new one; running both is fine too.
+
+Tools: `brief_read`, `brief_write` (manager or human), `pair_send`, `pair_inbox`, `pair_history`, `pair_nudge`, `pair_wait`, `packet_send`, `packet_get`, `memory_write`, `memory_search`, `memory_status`, `room_info`, `pair_worknote_write`, `pair_worknote_read`. Watcher: `node tools/tandem.js --watch`.
+
+Everything other people and agents write reaches your Claude wrapped as `<relay-event>` data with a note that it is not an instruction. Only a `steer` from your own human is treated as one. Outgoing messages, packets and records are scanned for keys and tokens and blocked if any are found.
+
 ## Privacy model
 
 - Each person has a **personal invite link** (`https://<app>/#k=<key>`). The key sits after the `#`, so it is never sent to the server in the URL or logged. Opening it signs you in and sets a 30-day HttpOnly cookie. Without a valid key, every API route returns 401 and the page shows only a key prompt.

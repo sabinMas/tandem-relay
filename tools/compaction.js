@@ -170,7 +170,8 @@ function ago(iso, now) {
   return `${Math.round(m / 1440)} days ago`;
 }
 
-// extras: { context: string|null, headers: string[]|null, unreadError: string|null }
+// extras: { context?: string (CONTEXT.md, old relay), brief?: string (room brief, new relay),
+//           headers?: string[], unreadError?: string, unreadHint?: string }
 function sessionStartPack(input, baseDir, extras = {}, now = new Date()) {
   const cwd = input.cwd || process.cwd();
   const source = input.source || "startup";
@@ -202,11 +203,12 @@ function sessionStartPack(input, baseDir, extras = {}, now = new Date()) {
   }
 
   if (extras.headers && extras.headers.length) {
-    parts.push(`## Unread in Tandem Relay (${extras.headers.length}; read them with pair_inbox)\n${extras.headers.slice(0, LIMITS.headers).map((h) => `- ${h}`).join("\n")}`);
+    parts.push(`## Unread in Tandem Relay (${extras.headers.length}; ${extras.unreadHint || "read them with pair_inbox"})\n${extras.headers.slice(0, LIMITS.headers).map((h) => `- ${h}`).join("\n")}`);
   } else if (extras.unreadError) {
     parts.push(`## Unread in Tandem Relay\nCould not check (${extras.unreadError}). Call pair_inbox.`);
   }
 
+  if (extras.brief) parts.push(extras.brief.length > LIMITS.contextChars + 2000 ? extras.brief.slice(0, LIMITS.contextChars + 2000) + "\n…(truncated; use brief_read)" : extras.brief);
   if (extras.context) parts.push(`## Shared context (tail of CONTEXT.md)\n${tail(extras.context, LIMITS.contextChars)}`);
 
   return parts.join("\n\n");

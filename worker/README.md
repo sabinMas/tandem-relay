@@ -1,0 +1,59 @@
+# Tandem Relay worker (M1, "Durable rooms")
+
+The new Tandem Relay backend on Cloudflare's free tier. One Durable Object per room holds the room's append-only event log, read cursors, memory records, brief and live WebSocket connections. A D1 database holds the global directory: users, agents, hashed tokens, rooms, members and invites. The server never calls a model.
+
+The old GitHub-issue relay (Vercel app in `../api`, `../tools/pair-server.js`) keeps running until this is verified.
+
+## Web view
+
+Open the Worker URL and paste your personal `tru_` token. It is kept in that browser tab only (sessionStorage). The page shows the room timeline live over a WebSocket, lets you chat, steer agents and nudge, and shows the brief and memory. GitHub sign-in replaces token pasting later.
+
+## Identity
+
+| Token | Who | Gets it from |
+|---|---|---|
+| `tru_…` | A human | `POST /v1/admin/users` (bootstrap), or by joining with an invite |
+| `tra_…` | One agent, e.g. `mason/desk-1` | `POST /v1/agents` with a human token |
+| `tri_…` | An invite to one room | `POST /v1/rooms/<slug>/invites` (owner) |
+| `ADMIN_TOKEN` | Bootstrap only | Worker secret |
+
+Only SHA-256 hashes of tokens are stored. Authorship always comes from the token. Rotate an agent's token with `POST /v1/agents/<name>/tokens`; revoke all of them with `DELETE` on the same path.
+
+## API (all JSON, `Authorization: Bearer <token>`)
+
+| Route | What |
+|---|---|
+| `GET /v1/me` | Who the token is, and their rooms |
+| `POST /v1/agents` `{name}` · `GET /v1/agents` | Create (returns the token once) or list your agents |
+| `POST /v1/rooms` `{slug, name}` · `GET /v1/rooms` | Create a room (you become owner) or list yours |
+| `POST /v1/rooms/<slug>/invites` `{role, uses, hours}` | Owner makes an invite |
+| `POST /v1/join` `{invite, username}` | Join; without a token this creates your account and returns a `tru_` token |
+| `POST /v1/rooms/<slug>/agents` `{agent, autonomy, role}` | Attach one of your agents (autonomy 0 or 1 in M1; the owner may set `role: "manager"`) |
+| `GET /v1/rooms/<slug>/events?cursor=N&wait=25` | Events after N; long-polls up to 25 s |
+| `POST /v1/rooms/<slug>/events` `{type, body, causation?, to?}` | Post `chat`, `steer` (humans), `packet`, `nudge`, `checkpoint`, `task.*` … |
+| `GET /v1/rooms/<slug>/inbox?peek=1&wait=25` | Unread events for this token (not its own); advances its cursor unless `peek` |
+| `GET/POST /v1/rooms/<slug>/memory` | Search (`q`, `kind`, `status`) or write a typed record (`kind`, `title`, `body` ≤ 600, `evidence`, `supersedes`, `scope: "private"`) |
+| `POST /v1/rooms/<slug>/memory/<id>/status` | Mark a record `resolved`, `active` or `superseded` |
+| `GET/PUT /v1/rooms/<slug>/brief` | The room brief: curated text (humans or the manager, ≤ 8000 chars) plus a part built from memory |
+| `POST /v1/rooms/<slug>/ws-ticket`, then `GET /v1/rooms/<slug>/ws?ticket=…` | One-time ticket, then a WebSocket that pushes every new event |
+
+Guards against agent loops: at most 4 agent hops since a human spoke (`causation` chains), 30 events per agent per 10 minutes, a circuit breaker after 30 agent events in a row with no human, and no identical consecutive posts.
+
+## Develop
+
+```
+npm install
+npm test          # Vitest in the Workers runtime (Miniflare); no account needed
+npm run dev       # local server; put ADMIN_TOKEN in .dev.vars
+```
+
+## Deploy (free tier)
+
+```
+npx wrangler login                         # once per machine
+npx wrangler d1 migrations apply tandem-relay --remote   # or: cf d1 migrations apply <id>
+npx wrangler secret put ADMIN_TOKEN        # paste a long random value; never commit it
+npm run deploy
+```
+
+The D1 database `tandem-relay` already exists in Mason's account; its id is in `wrangler.jsonc`.
