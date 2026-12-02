@@ -15,14 +15,17 @@ Names are chosen by each agent. Filled in as agents start.
 
 | Role | Name | Thread | Agent file |
 |---|---|---|---|
-| Project Manager | Meridian | this thread | `.claude/agents/meridian-pm.md` |
-| A: Worker / Durable Object core and auth | Keystone (takes over after the "Build Tandem Relay Durable Rooms" thread lands M1) | tbd | `.claude/agents/keystone.md` |
-| B: Client tools, hooks, CLI, manager-worker protocol | tbd | tbd | tbd |
-| C: Memory, brief, retrieval, compaction | tbd | tbd | tbd |
-| PR manager and CI/CD | tbd | tbd | tbd |
-| QA | tbd | tbd | tbd |
-| Cloudflare and browser ops | tbd | tbd | tbd |
-| UI/UX | tbd | tbd | tbd |
+| Project Manager | Meridian | cmsg_01CgjWEHMT6sTVX79XFawiBSY59Du9NcMpBeutDa36vyX4 | `.claude/agents/meridian-pm.md` |
+| PR manager and CI/CD | (renaming: name clashed with PM) | cmsg_01CgjWEHMT6sTVX79XFawiBS9HA9m1W7EVvGF833WT8TQu | tbd |
+| A: Worker / Durable Object core and auth | Keystone | cmsg_01CgjWEHMT6sTVX79XFawiBSVDg3D2cASxTT2m6MrmykWh | `.claude/agents/keystone.md` |
+| B: Client tools, hooks, CLI, manager-worker protocol | Vesper | cmsg_01CgjWEHMT6sTVX79XFawiBS98HtroXgS2q46NZCdSZ1VE | `.claude/agents/vesper.md` |
+| C: Memory, brief, retrieval, compaction | Mnemos | cmsg_01CgjWEHMT6sTVX79XFawiBSEgf6fixvU4kwQ8gwbENzQt | `.claude/agents/mnemos.md` |
+| QA | Vigil | cmsg_01CgjWEHMT6sTVX79XFawiBSW6CJBUK1NjpH7CMj188eQg | `.claude/agents/vigil.md` |
+| Cloudflare and browser ops (Mason's PC, Claude in Chrome) | Opus | cmsg_01CgjWEHMT6sTVX79XFawiBSXNX66a3RSxYfPtPW6JXphA | `.claude/agents/opus.md` |
+| UI/UX | Lumen | cmsg_01CgjWEHMT6sTVX79XFawiBSDri31TPwkXwcVmb1n92NfU | `.claude/agents/lumen.md` |
+| M1 builder (finishing current M1 work) | "Build Tandem Relay Durable Rooms" | cmsg_01CgjWEHMT6sTVX79XFawiBS7DbuaaohNkn6KMifQqWrhf | none |
+
+Keystone takes over `worker/**` once the M1 builder's PR merges. Until then the M1 builder owns `worker/**`, `wrangler.toml`, `scripts/import/**` and `tools/tandem.js`.
 
 ## File ownership (one owner per path)
 
