@@ -9,7 +9,7 @@ name: Worker deploy
 on:
   push:
     branches: [main]
-    paths: ['worker/**', '.github/workflows/worker-deploy.yml']
+    paths: ['worker/**']
   workflow_dispatch:
     inputs:
       target:
@@ -36,14 +36,27 @@ jobs:
         working-directory: worker
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - id: ready
+        name: Check Worker and Cloudflare secrets
+        working-directory: .
+        env:
+          HAS_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
+        run: |
+          if [ ! -f worker/package.json ]; then echo "::notice::No worker/ on main yet, nothing to deploy."; exit 0; fi
+          if [ "$HAS_TOKEN" != "true" ]; then echo "::warning::CLOUDFLARE_API_TOKEN is not set, skipping deploy."; exit 0; fi
+          echo "go=true" >> "$GITHUB_OUTPUT"
+      - if: steps.ready.outputs.go == 'true'
+        uses: actions/setup-node@v4
         with:
           node-version: 22
       - name: Install
+        if: steps.ready.outputs.go == 'true'
         run: if [ -f package-lock.json ]; then npm ci; else npm install; fi
       - name: Tests
+        if: steps.ready.outputs.go == 'true'
         run: npm test --if-present
       - name: Deploy
+        if: steps.ready.outputs.go == 'true'
         uses: cloudflare/wrangler-action@v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
