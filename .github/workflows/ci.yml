@@ -28,6 +28,12 @@ jobs:
           echo "checked $(echo "$files" | wc -w) files"
       - name: Tests
         run: npm test --if-present
+      - name: QA and e2e suites (offline)
+        run: |
+          shopt -s globstar nullglob
+          files=(tests/qa/**/*.test.js tests/e2e/*.test.js)
+          if [ ${#files[@]} -eq 0 ]; then echo "No QA suites yet, skipped."; exit 0; fi
+          node --test "${files[@]}"
 
   worker:
     name: Worker (Cloudflare)
