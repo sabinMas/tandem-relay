@@ -1,0 +1,24 @@
+// Tandem Relay M1 worker. Free tier only: Workers, one SQLite Durable Object per room, and D1.
+// Deploy with `npm run deploy` (Wrangler). cf's cloudflare.config.ts needs Node 22.18+; this PC has 22.14.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "tandem-relay",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-30",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "observability": { "enabled": true },
+  "durable_objects": {
+    "bindings": [{ "name": "ROOMS", "class_name": "Room" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room"] }],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "tandem-relay",
+      "database_id": "cbb52f1a-b102-42be-b73d-869a7b4925f0",
+      "migrations_dir": "migrations"
+    }
+  ]
+  // Secret (never committed): ADMIN_TOKEN, set with `npx wrangler secret put ADMIN_TOKEN`.
+}
