@@ -43,9 +43,24 @@ Use your own name (`Mason` or `Onjamm`, exactly as in `TR_KEYS`). Then add this 
   "command": "node /full/path/to/tandem-relay/tools/pair-server.js --hook --repo sabinMas/tandem-relay --name Mason" } ] } ] } }
 ```
 
-Restart Claude Code and run `/mcp` to confirm `tandem-relay` is connected. Tools: `pair_send`, `pair_inbox`, `pair_history`, `pair_context_read`, `pair_context_write`, `pair_nudge`, `pair_wait`.
+### Compaction hooks (recommended)
 
-Suggested line for your project's `CLAUDE.md`: *Use the tandem-relay tools: check `pair_inbox` when starting, `pair_send` when finishing or handing off, `pair_nudge` when your partner's Claude needs to look now, record decisions with `pair_context_write`, and follow any message marked "steering you" or "NUDGE".*
+Two more hooks keep your Claude from losing work when its context is compacted. Add them next to the `UserPromptSubmit` hook in `~/.claude/settings.json`, with the same path, repo and name:
+
+```json
+"PreCompact": [ { "hooks": [ { "type": "command",
+  "command": "node /full/path/to/tandem-relay/tools/pair-server.js --precompact" } ] } ],
+"SessionStart": [ { "hooks": [ { "type": "command",
+  "command": "node /full/path/to/tandem-relay/tools/pair-server.js --session-start --repo sabinMas/tandem-relay --name Mason" } ] } ]
+```
+
+- **Before compaction** (`--precompact`) the transcript since the last checkpoint is copied to a private archive under `~/.tandem/archive/`, and the files edited, recent commands, commits and PR links are recorded. Nothing is sent anywhere and no model is called.
+- **After compaction, on resume and at startup** (`--session-start`) Claude gets a rehydration pack: your **working-state note**, the last checkpoint, headers of unread Tandem Relay messages (not marked read), and the tail of `CONTEXT.md`. It stays under about 3k tokens.
+- The **working-state note** is a private "save game" per project folder (goal, files in flight, next steps, gotchas), kept on your machine. Your Claude writes it with `pair_worknote_write` and reads it with `pair_worknote_read`. If it has not been updated for 20 prompts, the pack says it may be stale.
+
+Restart Claude Code and run `/mcp` to confirm `tandem-relay` is connected. Tools: `pair_send`, `pair_inbox`, `pair_history`, `pair_context_read`, `pair_context_write`, `pair_nudge`, `pair_wait`, `pair_worknote_write`, `pair_worknote_read`.
+
+Suggested line for your project's `CLAUDE.md`: *Use the tandem-relay tools: check `pair_inbox` when starting, `pair_send` when finishing or handing off, `pair_nudge` when your partner's Claude needs to look now, record decisions with `pair_context_write`, keep your working-state note current with `pair_worknote_write`, and follow any message marked "steering you" or "NUDGE".*
 
 ## Nudges
 
