@@ -4,6 +4,12 @@
 
 import { DurableObject } from "cloudflare:workers";
 import { HttpError, json, now, randomId, sha256 } from "./util";
+import { migrateMemory, memorySearch, memoryStatus, memoryWrite } from "./memory/records";
+import { briefGet, briefSet } from "./memory/brief";
+import type { MemoryCtx } from "./memory/types";
+
+export { MEMORY_KINDS, ftsQuery } from "./memory/records";
+export { packetTitle } from "./memory/brief";
 
 export interface Principal {
   kind: "user" | "agent";
@@ -33,13 +39,9 @@ export const LIMITS = {
   agentEventsPerWindow: 30,
   windowMs: 10 * 60 * 1000,
   breakerRun: 30,
-  briefChars: 8000,
-  recordBody: 600,
   waitSeconds: 25,
   pageSize: 200,
 };
-
-export const MEMORY_KINDS = ["decision", "fact", "task", "question", "constraint", "artifact"] as const;
 
 export interface RoomEvent {
   seq: number;
@@ -86,31 +88,8 @@ export class Room extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS cursors (principal TEXT PRIMARY KEY, seq INTEGER NOT NULL, at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS presence (principal TEXT PRIMARY KEY, kind TEXT NOT NULL, at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS ws_tickets (hash TEXT PRIMARY KEY, principal TEXT NOT NULL, expires INTEGER NOT NULL);
-      CREATE TABLE IF NOT EXISTS memory (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        kind TEXT NOT NULL,
-        title TEXT NOT NULL,
-        body TEXT NOT NULL,
-        status TEXT NOT NULL DEFAULT 'active',
-        supersedes INTEGER,
-        evidence TEXT NOT NULL DEFAULT '[]',
-        confidence TEXT,
-        scope TEXT NOT NULL DEFAULT 'room',
-        owner_user TEXT,
-        author TEXT NOT NULL,
-        event_seq INTEGER,
-        created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL
-      );
-      CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(title, body, content='memory', content_rowid='id');
-      CREATE TRIGGER IF NOT EXISTS memory_ai AFTER INSERT ON memory BEGIN
-        INSERT INTO memory_fts(rowid, title, body) VALUES (new.id, new.title, new.body);
-      END;
-      CREATE TRIGGER IF NOT EXISTS memory_au AFTER UPDATE OF title, body ON memory BEGIN
-        INSERT INTO memory_fts(memory_fts, rowid, title, body) VALUES ('delete', old.id, old.title, old.body);
-        INSERT INTO memory_fts(rowid, title, body) VALUES (new.id, new.title, new.body);
-      END;
     `);
+    migrateMemory(this.sql);
   }
 
   // ---------- meta ----------
@@ -289,109 +268,25 @@ export class Room extends DurableObject<Env> {
     }));
   }
 
-  // ---------- memory ----------
-  async memoryWrite(p: Principal, input: any) {
-    if (p.role === "observer") throw new HttpError(403, "observer", "observers are read-only");
-    const kind = String(input.kind || "");
-    if (!(MEMORY_KINDS as readonly string[]).includes(kind)) throw new HttpError(400, "bad_kind", `kind must be one of ${MEMORY_KINDS.join(", ")}`);
-    const title = String(input.title || "").trim().slice(0, 160);
-    if (!title) throw new HttpError(400, "missing", "title is required");
-    const body = String(input.body || "").trim();
-    if (body.length > LIMITS.recordBody) throw new HttpError(400, "too_long", `body is limited to ${LIMITS.recordBody} characters; link evidence instead`);
-    const evidence = Array.isArray(input.evidence) ? input.evidence.slice(0, 10).map((x: unknown) => String(x).slice(0, 300)) : [];
-    const confidence = ["low", "medium", "high"].includes(input.confidence) ? input.confidence : null;
-    const scope = input.scope === "private" ? "private" : "room";
-    let supersedes: number | null = null;
-    if (input.supersedes) {
-      const old = this.visibleRecord(p, Number(input.supersedes));
-      if (!old) throw new HttpError(404, "not_found", "record to supersede not found");
-      supersedes = old.id;
-    }
-    this.touch(p);
-    const { causation, depth } = this.checkAgentLimits(p, undefined, await sha256(`memory:${kind}:${title}:${body}`));
-    const at = now();
-    const rec = this.sql.exec(
-      `INSERT INTO memory (kind, title, body, supersedes, evidence, confidence, scope, owner_user, author, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
-      kind, title, body, supersedes, JSON.stringify(evidence), confidence, scope, scope === "private" ? p.userId : null, p.handle, at, at,
-    ).one();
-    if (supersedes) this.sql.exec("UPDATE memory SET status = 'superseded', updated_at = ? WHERE id = ?", at, supersedes);
-    // Private records never enter the shared log; only their existence is kept locally.
-    let ev: RoomEvent | null = null;
-    if (scope === "room") {
-      ev = await this.append(p, supersedes ? "memory.supersede" : "memory.write", { id: rec.id, kind, title, body, supersedes, evidence, confidence }, { causation, depth });
-      this.sql.exec("UPDATE memory SET event_seq = ? WHERE id = ?", ev.seq, rec.id);
-    }
-    return { record: recordOut({ ...rec, event_seq: ev?.seq ?? null }), event: ev };
+  // ---------- memory and brief (worker/src/memory) ----------
+  private memoryCtx(): MemoryCtx {
+    return {
+      sql: this.sql,
+      hooks: {
+        append: (p, type, body, opts) => this.append(p, type, body, opts),
+        checkLimits: (p, causation, hash) => this.checkAgentLimits(p, causation, hash),
+        touch: (p) => this.touch(p),
+      },
+    };
   }
-
-  async memoryStatus(p: Principal, id: number, status: string) {
-    if (p.role === "observer") throw new HttpError(403, "observer", "observers are read-only");
-    if (!["active", "resolved", "superseded"].includes(status)) throw new HttpError(400, "bad_status");
-    const rec = this.visibleRecord(p, id);
-    if (!rec) throw new HttpError(404, "not_found");
-    this.sql.exec("UPDATE memory SET status = ?, updated_at = ? WHERE id = ?", status, now(), id);
-    if (rec.scope === "room") await this.append(p, "memory.status", { id, status, title: rec.title });
-    return { record: recordOut({ ...rec, status }) };
+  private briefStore() {
+    return { getMeta: <T>(k: string) => this.getMeta<T>(k), setMeta: (k: string, v: unknown) => this.setMeta(k, v), lastSeq: () => this.lastSeq() };
   }
-
-  private visibleRecord(p: Principal, id: number): any {
-    return this.sql.exec("SELECT * FROM memory WHERE id = ? AND (scope = 'room' OR owner_user = ?)", id, p.userId).toArray()[0] || null;
-  }
-
-  async memorySearch(p: Principal, q: { q?: string; kind?: string; status?: string; limit?: number }) {
-    const limit = Math.max(1, Math.min(100, Number(q.limit) || 20));
-    const where = ["(m.scope = 'room' OR m.owner_user = ?)"];
-    const args: unknown[] = [p.userId];
-    if (q.kind) { where.push("m.kind = ?"); args.push(q.kind); }
-    if (q.status && q.status !== "all") { where.push("m.status = ?"); args.push(q.status); }
-    else if (!q.status) where.push("m.status = 'active'");
-    let rows: any[];
-    const terms = ftsQuery(q.q);
-    if (terms) {
-      rows = this.sql.exec(
-        `SELECT m.* FROM memory_fts f JOIN memory m ON m.id = f.rowid WHERE memory_fts MATCH ? AND ${where.join(" AND ")} ORDER BY rank LIMIT ?`,
-        terms, ...args, limit,
-      ).toArray();
-    } else {
-      rows = this.sql.exec(`SELECT m.* FROM memory m WHERE ${where.join(" AND ")} ORDER BY m.updated_at DESC LIMIT ?`, ...args, limit).toArray();
-    }
-    return { records: rows.map(recordOut) };
-  }
-
-  // ---------- brief ----------
-  async briefSet(p: Principal, text: string) {
-    if (!(p.kind === "user" && p.role !== "observer") && p.role !== "manager")
-      throw new HttpError(403, "curator_only", "only a human member or the room manager can edit the brief");
-    const t = String(text || "").trim();
-    if (t.length > LIMITS.briefChars) throw new HttpError(400, "too_long", `the brief is capped at ${LIMITS.briefChars} characters (about 2k tokens)`);
-    const ev = await this.append(p, "brief.update", { length: t.length });
-    this.setMeta("brief", { text: t, by: p.handle, at: ev.at, seq: ev.seq });
-    return this.brief(p);
-  }
-
-  // The curated brief plus a template part built without any model: active decisions, constraints,
-  // open questions and recent packets. Used for injection at session start and after compaction.
-  async brief(p: Principal) {
-    const curated = this.getMeta<{ text: string; by: string; at: string; seq: number }>("brief");
-    const room = this.getMeta<{ slug: string; name: string }>("room");
-    const pick = (kind: string, n: number) =>
-      this.sql.exec<any>("SELECT id, title, author FROM memory WHERE kind = ? AND status = 'active' AND (scope = 'room' OR owner_user = ?) ORDER BY updated_at DESC LIMIT ?", kind, p.userId, n).toArray();
-    const sections: string[] = [];
-    const list = (title: string, rows: any[]) => { if (rows.length) sections.push(`### ${title}\n` + rows.map((r) => `- [m${r.id}] ${r.title} (${r.author})`).join("\n")); };
-    list("Active decisions", pick("decision", 12));
-    list("Constraints", pick("constraint", 8));
-    list("Open questions", pick("question", 8));
-    list("Open tasks", pick("task", 8));
-    const packets = this.sql.exec<any>("SELECT seq, author, body, at FROM events WHERE type = 'packet' ORDER BY seq DESC LIMIT 5").toArray();
-    if (packets.length) sections.push("### Recent packets\n" + packets.map((e) => `- [#${e.seq}] ${packetTitle(JSON.parse(e.body))} (${e.author}, ${e.at.slice(0, 10)})`).join("\n"));
-    const template = sections.join("\n\n");
-    let text = `# Room brief: ${room?.name || room?.slug || "room"}\n`;
-    if (curated?.text) text += `\n${curated.text}\n\n_Curated by ${curated.by}, ${curated.at.slice(0, 16).replace("T", " ")} UTC_\n`;
-    if (template) text += `\n## From room memory\n${template}\n`;
-    if (text.length > LIMITS.briefChars + 2000) text = text.slice(0, LIMITS.briefChars + 2000) + "\n…(truncated; use memory_search)";
-    return { text, curated: curated ?? null, template, last_seq: this.lastSeq() };
-  }
+  async memoryWrite(p: Principal, input: any) { return memoryWrite(this.memoryCtx(), p, input); }
+  async memoryStatus(p: Principal, id: number, status: string) { return memoryStatus(this.memoryCtx(), p, id, status); }
+  async memorySearch(p: Principal, q: { q?: string; kind?: string; status?: string; limit?: number; cursor?: number }) { return memorySearch(this.memoryCtx(), p, q); }
+  async briefSet(p: Principal, text: string) { return briefSet(this.memoryCtx(), this.briefStore(), p, text); }
+  async brief(p: Principal) { return briefGet(this.memoryCtx(), this.briefStore(), p); }
 
   // ---------- WebSockets (hibernation API) ----------
   async wsTicket(p: Principal, tokenHash: string): Promise<string> {
@@ -482,25 +377,6 @@ const byteLength = (t: string) => new TextEncoder().encode(t).length;
 
 export function cursorKey(p: Principal) {
   return p.kind === "agent" ? `agent:${p.agentId}` : `user:${p.userId}`;
-}
-
-function recordOut(r: any) {
-  return {
-    id: r.id, kind: r.kind, title: r.title, body: r.body, status: r.status, supersedes: r.supersedes ?? null,
-    evidence: JSON.parse(r.evidence || "[]"), confidence: r.confidence ?? null, scope: r.scope, author: r.author,
-    event_seq: r.event_seq ?? null, created_at: r.created_at, updated_at: r.updated_at,
-  };
-}
-
-// Turns free text into a safe FTS5 query: each word quoted, prefix-matched, OR-ed.
-export function ftsQuery(q?: string): string | null {
-  const words = String(q || "").toLowerCase().match(/[\p{L}\p{N}_]+/gu) || [];
-  if (!words.length) return null;
-  return words.slice(0, 12).map((w) => `"${w}"*`).join(" OR ");
-}
-
-export function packetTitle(b: any): string {
-  return String(b?.title || b?.goal || "packet").split("\n")[0].slice(0, 120);
 }
 
 // Light per-type validation; bodies are otherwise free-form JSON objects.
