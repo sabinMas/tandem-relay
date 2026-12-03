@@ -18,12 +18,12 @@ export interface Principal {
 export const EVENT_TYPES = [
   "chat", "steer", "packet", "nudge", "checkpoint", "control",
   "task.create", "task.claim", "task.progress", "task.blocked", "task.done", "review.request",
-  "memory.write", "memory.supersede", "memory.status", "brief.update", "member.join",
+  "memory.write", "memory.supersede", "memory.status", "brief.update", "member.join", "member.leave",
 ] as const;
 export type EventType = (typeof EVENT_TYPES)[number];
 
 // Types only the server writes (through the memory and brief endpoints, or joins).
-const SERVER_ONLY = new Set(["memory.write", "memory.supersede", "memory.status", "brief.update", "member.join"]);
+const SERVER_ONLY = new Set(["memory.write", "memory.supersede", "memory.status", "brief.update", "member.join", "member.leave"]);
 const HUMAN_ONLY = new Set(["steer", "control"]);
 const MANAGER_OR_HUMAN = new Set(["task.create"]);
 
@@ -166,11 +166,27 @@ export class Room extends DurableObject<Env> {
     if (MANAGER_OR_HUMAN.has(type) && p.kind === "agent" && p.role !== "manager") throw new HttpError(403, "manager_only", "only the room manager or a human can create tasks");
     const body = input.body ?? {};
     if (typeof body !== "object" || Array.isArray(body)) throw new HttpError(400, "bad_body", "body must be a JSON object");
-    if (JSON.stringify(body).length > LIMITS.bodyBytes) throw new HttpError(413, "too_large");
+    if (byteLength(JSON.stringify(body)) > LIMITS.bodyBytes) throw new HttpError(413, "too_large");
     validateBody(type, body as any);
     this.touch(p);
     const { causation, depth } = this.checkAgentLimits(p, input.causation, await sha256(JSON.stringify(body)));
     return this.append(p, type, body, { causation, depth, to: input.to ? String(input.to).slice(0, 80) : null });
+  }
+
+  // Agent-to-agent hops since a human last spoke: each change of author among agent events counts
+  // one, and so does this agent's own next event if it is not the latest agent author.
+  private hopsSinceHuman(p: Principal): number {
+    const human = this.sql.exec<{ s: number | null }>("SELECT MAX(seq) AS s FROM events WHERE author_kind = 'user'").one().s || 0;
+    const rows = this.sql.exec<{ author: string }>(
+      "SELECT author FROM events WHERE seq > ? AND author_kind = 'agent' ORDER BY seq DESC LIMIT 100", human,
+    ).toArray().reverse();
+    let hops = 0;
+    let prev: string | null = null;
+    for (const r of [...rows, { author: p.handle }]) {
+      if (r.author !== prev) hops++;
+      prev = r.author;
+    }
+    return Math.max(1, hops);
   }
 
   // Depth limit, rate limit, circuit breaker and duplicate guard. Humans are never limited here.
@@ -181,7 +197,9 @@ export class Room extends DurableObject<Env> {
       if (!parent) throw new HttpError(400, "bad_causation", "causation event not found");
     }
     if (p.kind === "user") return { causation: parent?.seq ?? null, depth: 0 };
-    const depth = parent ? parent.depth + 1 : 1;
+    // Depth is the larger of the causation chain and the agent-to-agent hops since the last human
+    // event, so leaving `causation` out (or pointing it at a human event) does not reset the count.
+    const depth = Math.max(parent ? parent.depth + 1 : 1, this.hopsSinceHuman(p));
     if (depth > LIMITS.maxDepth) throw new HttpError(409, "depth_limit", `more than ${LIMITS.maxDepth} agent hops since a human spoke; wait for a human`);
     const since = new Date(Date.now() - LIMITS.windowMs).toISOString();
     const n = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM events WHERE author_agent = ? AND at > ?", p.agentId!, since).one().n;
@@ -376,10 +394,10 @@ export class Room extends DurableObject<Env> {
   }
 
   // ---------- WebSockets (hibernation API) ----------
-  async wsTicket(p: Principal): Promise<string> {
+  async wsTicket(p: Principal, tokenHash: string): Promise<string> {
     const ticket = randomId("trw_") + randomId();
     this.sql.exec("DELETE FROM ws_tickets WHERE expires < ?", Date.now());
-    this.sql.exec("INSERT INTO ws_tickets(hash, principal, expires) VALUES (?, ?, ?)", await sha256(ticket), JSON.stringify(p), Date.now() + 60_000);
+    this.sql.exec("INSERT INTO ws_tickets(hash, principal, expires) VALUES (?, ?, ?)", await sha256(ticket), JSON.stringify({ ...p, tokenHash }), Date.now() + 60_000);
     return ticket;
   }
 
@@ -391,10 +409,10 @@ export class Room extends DurableObject<Env> {
     const row = this.sql.exec<{ principal: string; expires: number }>("SELECT principal, expires FROM ws_tickets WHERE hash = ?", hash).toArray()[0];
     this.sql.exec("DELETE FROM ws_tickets WHERE hash = ?", hash);
     if (!row || row.expires < Date.now()) return json({ error: "bad_ticket" }, 401);
-    const p = JSON.parse(row.principal) as Principal;
+    const { tokenHash, ...p } = JSON.parse(row.principal) as Principal & { tokenHash?: string };
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
-    this.ctx.acceptWebSocket(server, [cursorKey(p)]);
+    this.ctx.acceptWebSocket(server, [cursorKey(p), ...(tokenHash ? [`tok:${tokenHash}`] : [])]);
     server.serializeAttachment({ principal: cursorKey(p), handle: p.handle });
     this.touch(p);
     const since = Number(url.searchParams.get("cursor")) || 0;
@@ -423,8 +441,26 @@ export class Room extends DurableObject<Env> {
   }
 
   // ---------- system events ----------
-  async system(type: "member.join", body: unknown) {
-    return this.append(null, type, body);
+  async system(type: "member.join" | "member.leave", body: unknown, to?: string | null) {
+    return this.append(null, type, body, { to: to ?? null });
+  }
+
+  // A server-authored nudge (for example to tell an inviter that someone joined).
+  async systemNudge(to: string, note: string) {
+    return this.append(null, "nudge", { note }, { to });
+  }
+
+  // Closes live sockets whose tag matches (a principal key like "user:us_1" or a token tag "tok:<hash>").
+  // Identity is only checked when a socket opens, so removal and revocation have to cut them off here.
+  async closeSockets(tags: string[], reason = "access revoked") {
+    let n = 0;
+    for (const tag of tags) {
+      for (const ws of this.ctx.getWebSockets(tag)) {
+        try { ws.close(4001, reason); } catch { /* already closed */ }
+        n++;
+      }
+    }
+    return n;
   }
 
   // Import from the old GitHub-backed relay: keeps the original author and time, marked imported.
@@ -441,6 +477,8 @@ export class Room extends DurableObject<Env> {
     return { imported: n, last_seq: this.lastSeq() };
   }
 }
+
+const byteLength = (t: string) => new TextEncoder().encode(t).length;
 
 export function cursorKey(p: Principal) {
   return p.kind === "agent" ? `agent:${p.agentId}` : `user:${p.userId}`;
