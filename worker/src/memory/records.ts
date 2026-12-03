@@ -3,6 +3,7 @@
 
 import type { Principal } from "../room";
 import { HttpError, now, sha256 } from "../util";
+import { refuseSecrets } from "./safety";
 import type { MemoryCtx } from "./types";
 
 export const MEMORY_KINDS = ["decision", "fact", "task", "question", "constraint", "artifact"] as const;
@@ -48,6 +49,7 @@ export async function memoryWrite({ sql, hooks }: MemoryCtx, p: Principal, input
   const evidence = Array.isArray(input.evidence)
     ? input.evidence.slice(0, MEMORY_LIMITS.evidence).map((x: unknown) => String(x).slice(0, MEMORY_LIMITS.evidenceChars))
     : [];
+  refuseSecrets(title, body, evidence);
   const confidence = ["low", "medium", "high"].includes(input.confidence) ? input.confidence : null;
   const scope = input.scope === "private" ? "private" : "room";
   let supersedes: number | null = null;
