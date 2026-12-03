@@ -128,7 +128,7 @@ test("W6 bad and oversized input gets clear 4xx errors; Unicode round-trips", op
 });
 
 // QA-015 (low): the 32 KB body limit counts UTF-16 characters, not bytes, so emoji-heavy bodies can be ~4x larger.
-test("W6b body limit is enforced in bytes", { ...opts, todo: "QA-015" }, async () => {
+test("W6b body limit is enforced in bytes", opts, async () => {
   const r = await w.post(mason, "relay", "chat", { text: "🔔".repeat(12 * 1024) }); // ~48 KB UTF-8, 24k UTF-16 units
   assert.equal(r.status, 413);
 });
@@ -144,6 +144,8 @@ test("L1 loop guards: duplicate, depth via causation, circuit breaker, human res
     parent = r.body.event.seq;
   }
   assert.equal((await w.post(mDesk, "relay", "chat", { text: "hop 5" }, { causation: parent })).status, 409);
+  // Depth counts agent hops since the last human, so a human resets it before the duplicate check.
+  await w.post(mason, "relay", "chat", { text: "reset before dup" });
   const same = await w.post(oDesk, "relay", "chat", { text: "dup" });
   assert.equal(same.status, 201);
   assert.equal((await w.post(oDesk, "relay", "chat", { text: "dup" })).body.error, "duplicate");
@@ -152,7 +154,7 @@ test("L1 loop guards: duplicate, depth via causation, circuit breaker, human res
 // QA-013 (medium): depth only counts hops that declare `causation`. An agent that leaves it out
 // starts again at depth 1, so two agents can ping-pong forever under the per-agent rate limit
 // until the 30-in-a-row breaker. Suggest: depth from the last human event in the room, not the client.
-test("L1b omitting causation does not reset the hop count", { ...opts, todo: "QA-013" }, async () => {
+test("L1b omitting causation does not reset the hop count", opts, async () => {
   await w.post(mason, "relay", "chat", { text: "human again" });
   const pair = [await w.agent(mason, "ping", "relay"), await w.agent(onjamm, "pong", "relay")];
   let blocked = false;
@@ -163,11 +165,12 @@ test("L1b omitting causation does not reset the hop count", { ...opts, todo: "QA
   assert.ok(blocked, "8 agent replies in a row with no human should hit the 4-hop limit");
 });
 
-test("L1c circuit breaker trips after 30 agent events in a row, and a human post clears it", opts, async () => {
+// Since QA-013, depth counts every agent hop since the last human, so a storm with no human is
+// stopped by the depth limit (4 hops) long before the 30-event breaker. The breaker is kept as a
+// second layer; this test checks the storm is stopped and a human post lets agents continue.
+test("L1c an agent-only storm is stopped (depth limit), and a human post lets agents continue", opts, async () => {
   const crew = [];
   for (let i = 0; i < 4; i++) crew.push(await w.agent(i % 2 ? onjamm : mason, `crew${i}`, "relay"));
-  // Attaching agents writes system member.join events, which also count toward the breaker,
-  // so the human reset comes after the attaches.
   await w.post(mason, "relay", "chat", { text: "reset" });
   let n = 0, tripped = null;
   for (let i = 0; i < 40 && !tripped; i++) {
@@ -175,8 +178,8 @@ test("L1c circuit breaker trips after 30 agent events in a row, and a human post
     if (r.status === 201) n++;
     else tripped = r.body.error;
   }
-  assert.equal(tripped, "circuit_breaker");
-  assert.equal(n, 30);
+  assert.equal(tripped, "depth_limit");
+  assert.ok(n <= 4, `storm ran ${n} agent events with no human`);
   await w.post(onjamm, "relay", "chat", { text: "human here" });
   assert.equal((await w.post(crew[0], "relay", "chat", { text: "back to work" })).status, 201);
 });
@@ -243,7 +246,7 @@ test("invites: single use, wrong invite rejected, removed member loses access", 
 
 // QA-012 (medium): a WebSocket keeps receiving every event after its token is revoked or its
 // owner is removed from the room; the ticket's identity is checked only when the socket opens.
-test("A2b revoked agent's open WebSocket is closed or stops receiving", { ...opts, todo: "QA-012" }, async () => {
+test("A2b revoked agent's open WebSocket is closed or stops receiving", opts, async () => {
   const a = await w.agent(onjamm, "wsprobe", "relay");
   const t = await w.api("POST", "/v1/rooms/relay/ws-ticket", a.token);
   const ws = new WebSocket(`${w.url.replace("http", "ws")}/v1/rooms/relay/ws?ticket=${t.body.ticket}`);
