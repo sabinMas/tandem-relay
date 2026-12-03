@@ -63,3 +63,14 @@ npm run deploy
 ```
 
 The D1 database `tandem-relay` already exists in Mason's account; its id is in `wrangler.jsonc`.
+
+### Deploying a release that adds a migration
+
+Always **apply migrations first, then deploy the Worker**. The old Worker code ignores new columns, but new code fails on a missing one. Migrations here are additive and forward-only, so applying early is safe.
+
+1. `npx wrangler d1 migrations list tandem-relay --remote` shows what is pending.
+2. `npx wrangler d1 migrations apply tandem-relay --remote` applies them in order.
+3. `npm run deploy` (or the Worker deploy workflow).
+4. Check: `curl https://<worker>/v1/health` returns `{"ok":true}`, then sign in and call `GET /v1/tokens`.
+
+Pending as of the token-management change: `0002_token_ids.sql` (adds `id`, `prefix`, `expires_at` to `tokens` and gives existing tokens an id). Rolling back the Worker code after it is applied is safe; do not drop the columns.
