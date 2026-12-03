@@ -565,3 +565,27 @@ describe("room roles", () => {
     expect((await call("PATCH", `/v1/rooms/${p.slug}`, p.onjamm.token, { name: "Renamed" })).data.room.name).toBe("Renamed");
   });
 });
+
+describe("secret refusal on events", () => {
+  it("refuses chat, packets, nudges and tasks that contain a secret, without echoing it", async () => {
+    const p = await pilot();
+    const fake = "ghp_" + "a1B2".repeat(10); // built at run time so no scanner trips on this file
+    const post = (token: string, type: string, body: any) => call("POST", `/v1/rooms/${p.slug}/events`, token, { type, body });
+    for (const [type, body] of [
+      ["chat", { text: `token is ${fake}` }],
+      ["packet", { title: "handoff", changed: `use ${fake}` }],
+      ["nudge", { note: fake }],
+      ["task.create", { title: "x", spec: fake }],
+    ] as const) {
+      const r = await post(p.mason.token, type, body);
+      expect(r.status).toBe(422);
+      expect(r.data.error).toBe("secret_refused");
+      expect(JSON.stringify(r.data)).not.toContain(fake);
+    }
+    // nothing was written
+    const events = (await call("GET", `/v1/rooms/${p.slug}/events?recent=50`, p.mason.token)).data.events;
+    expect(JSON.stringify(events)).not.toContain(fake);
+    // a refusal does not count against an agent's limits, and normal text still goes through
+    expect((await post(p.mAgent.token, "chat", { text: "no secrets here, just sk- and ghp_ talk" })).status).toBe(201);
+  });
+});

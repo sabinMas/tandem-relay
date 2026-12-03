@@ -4,6 +4,7 @@
 
 import { DurableObject } from "cloudflare:workers";
 import { HttpError, json, now, randomId, sha256 } from "./util";
+import { refuseSecrets } from "./memory/safety";
 import { migrateMemory, memorySearch, memoryStatus, memoryWrite } from "./memory/records";
 import { briefGet, briefSet } from "./memory/brief";
 import type { MemoryCtx } from "./memory/types";
@@ -147,6 +148,9 @@ export class Room extends DurableObject<Env> {
     if (typeof body !== "object" || Array.isArray(body)) throw new HttpError(400, "bad_body", "body must be a JSON object");
     if (byteLength(JSON.stringify(body)) > LIMITS.bodyBytes) throw new HttpError(413, "too_large");
     validateBody(type, body as any);
+    // Same server-side refusal as memory and the brief: a secret pasted into chat, a packet or a
+    // task is never written to the log. Checked before limits, so a refusal costs nothing.
+    refuseSecrets(body);
     this.touch(p);
     const { causation, depth } = this.checkAgentLimits(p, input.causation, await sha256(JSON.stringify(body)));
     return this.append(p, type, body, { causation, depth, to: input.to ? String(input.to).slice(0, 80) : null });
