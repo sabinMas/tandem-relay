@@ -17,6 +17,7 @@ const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 const { redact } = require("./memory/secrets");
+const { wrapData } = require("./memory/wrap");
 
 const STALE_TURNS = 20;
 const LIMITS = { files: 40, commands: 15, commits: 10, prs: 10, contextChars: 6000, noteChars: 4000, headers: 15 };
@@ -229,7 +230,10 @@ function sessionStartPack(input, baseDir, extras = {}, now = new Date()) {
     parts.push(`## Unread in Tandem Relay\nCould not check (${extras.unreadError}). Call pair_inbox.`);
   }
 
-  if (extras.brief) parts.push(extras.brief.length > LIMITS.contextChars + 2000 ? extras.brief.slice(0, LIMITS.contextChars + 2000) + "\n…(truncated; use brief_read)" : extras.brief);
+  if (extras.brief) {
+    const cap = LIMITS.contextChars + 2000;
+    parts.push(wrapData("brief", extras.brief.length > cap ? extras.brief.slice(0, cap) + "\n…(truncated; use brief_read)" : extras.brief));
+  }
   if (extras.context) parts.push(`## Shared context (tail of CONTEXT.md)\n${tail(extras.context, LIMITS.contextChars)}`);
 
   return parts.join("\n\n");
