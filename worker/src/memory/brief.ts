@@ -3,6 +3,7 @@
 
 import type { Principal } from "../room";
 import { HttpError } from "../util";
+import { refuseSecrets } from "./safety";
 import type { MemoryCtx } from "./types";
 
 export const BRIEF_LIMITS = { chars: 8000, slack: 2000 };
@@ -23,6 +24,7 @@ export async function briefSet(ctx: MemoryCtx, store: BriefStore, p: Principal, 
   if (!canEditBrief(p)) throw new HttpError(403, "curator_only", "only a human member or the room manager can edit the brief");
   const t = String(text || "").trim();
   if (t.length > BRIEF_LIMITS.chars) throw new HttpError(400, "too_long", `the brief is capped at ${BRIEF_LIMITS.chars} characters (about 2k tokens)`);
+  refuseSecrets(t);
   const ev = await ctx.hooks.append(p, "brief.update", { length: t.length });
   store.setMeta("brief", { text: t, by: p.handle, at: ev.at, seq: ev.seq });
   return briefGet(ctx, store, p);

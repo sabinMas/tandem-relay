@@ -102,3 +102,18 @@ describe("memory module: who may change a record (QA-014)", () => {
     expect((await call("GET", `/v1/rooms/${r.slug}/memory?kind=decision`, other)).data.records.find((x: any) => x.id === rec.id).can_edit).toBe(false);
   });
 });
+
+describe("memory module: server-side secret refusal", () => {
+  const fake = "gh" + "p_" + "a".repeat(36);
+  it("refuses secrets in records, evidence and the brief without echoing them", async () => {
+    const r = await setup();
+    const rec = await call("POST", `/v1/rooms/${r.slug}/memory`, r.agent, { kind: "fact", title: "deploy key", body: `use ${fake}` });
+    expect(rec.status).toBe(422);
+    expect(rec.data.error).toBe("secret_refused");
+    expect(JSON.stringify(rec.data)).not.toContain(fake);
+    expect((await call("POST", `/v1/rooms/${r.slug}/memory`, r.agent, { kind: "fact", title: "x", evidence: [fake] })).status).toBe(422);
+    expect((await call("PUT", `/v1/rooms/${r.slug}/brief`, r.owner, { text: `token ${fake}` })).status).toBe(422);
+    // Ordinary text about tokens is fine.
+    expect((await call("POST", `/v1/rooms/${r.slug}/memory`, r.agent, { kind: "decision", title: "Rotate tokens every 90 days", body: "Agent tokens are revocable." })).status).toBe(201);
+  });
+});
