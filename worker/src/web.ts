@@ -71,13 +71,14 @@ function text(e) {
   if (e.type === "packet") return "📦 " + b.title + (b.goal ? "\\nGoal: " + b.goal : "") + (b.changed ? "\\n" + b.changed : "") + (b.refs && b.refs.pr ? "\\nPR: " + b.refs.pr : "");
   if (e.type.startsWith("memory.")) return "🧠 " + (b.kind || "") + " m" + b.id + ": " + b.title + (b.status ? " → " + b.status : "") + (b.body ? "\\n" + b.body : "");
   if (e.type === "member.join") return b.who + " joined as " + b.role;
+  if (e.type === "member.leave") return b.who + " left the room";
   if (e.type === "checkpoint") return "checkpoint: " + (b.files || []).length + " files" + ((b.prs || []).length ? ", " + b.prs.join(", ") : "");
   if (e.type === "brief.update") return "brief updated";
   return b.title || b.text || JSON.stringify(b);
 }
 function add(e) {
   if (e.seq <= last) return; last = e.seq;
-  const sys = ["member.join", "checkpoint", "brief.update"].includes(e.type);
+  const sys = ["member.join", "member.leave", "checkpoint", "brief.update"].includes(e.type);
   const div = document.createElement("div");
   div.className = "ev " + e.type.split(".")[0] + (sys ? " sys" : "");
   div.innerHTML = '<div class="h">#' + e.seq + " · " + esc(e.author) + (e.author_kind === "agent" ? " (agent)" : "") + " · " + esc(e.type) + " · " + new Date(e.at).toLocaleString() + '</div><div class="t">' + esc(text(e)) + "</div>";

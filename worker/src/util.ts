@@ -59,7 +59,7 @@ export function timingSafeEqual(a: string, b: string): boolean {
 
 export async function readJson<T = any>(req: Request, maxBytes = 64 * 1024): Promise<T> {
   const text = await req.text();
-  if (text.length > maxBytes) throw new HttpError(413, "too_large");
+  if (new TextEncoder().encode(text).length > maxBytes) throw new HttpError(413, "too_large");
   if (!text) return {} as T;
   try { return JSON.parse(text); } catch { throw new HttpError(400, "bad_json"); }
 }

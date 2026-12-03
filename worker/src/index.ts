@@ -11,7 +11,7 @@ import { HttpError, checkName, errorResponse, json, newToken, now, randomId, rea
 
 export { Room };
 
-type Caller = { kind: "user" | "agent"; userId: string; username: string; agentId?: string; agentName?: string; handle: string };
+type Caller = { kind: "user" | "agent"; userId: string; username: string; agentId?: string; agentName?: string; handle: string; tokenHash?: string };
 
 const ROOM_ROUTE = /^\/v1\/rooms\/([^/]+)(\/.*)?$/;
 
@@ -100,13 +100,12 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
     const agent = await ownAgent(env, caller, am[1]);
     if (m === "POST") {
       // Rotate: revoke every live token for this agent and issue a new one.
-      await env.DB.prepare("UPDATE tokens SET revoked_at = ? WHERE agent_id = ? AND revoked_at IS NULL").bind(now(), agent.id).run();
+      await revokeAgentTokens(env, agent.id);
       const token = await issueToken(env, "agent", caller.userId, agent.id, "rotated");
       return json({ agent: { id: agent.id, name: agent.name, handle: `${caller.username}/${agent.name}` }, token }, 201);
     }
     if (m === "DELETE") {
-      const r = await env.DB.prepare("UPDATE tokens SET revoked_at = ? WHERE agent_id = ? AND revoked_at IS NULL").bind(now(), agent.id).run();
-      return json({ revoked: r.meta.changes });
+      return json({ revoked: await revokeAgentTokens(env, agent.id) });
     }
   }
   if (path === "/v1/tokens" && m === "POST") {
@@ -116,7 +115,12 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
     return json({ token: await issueToken(env, "user", caller.userId, null, str(b.label, "label", 80, false) || null) }, 201);
   }
   if (path === "/v1/tokens/current" && m === "DELETE") {
-    const r = await env.DB.prepare("UPDATE tokens SET revoked_at = ? WHERE hash = ? AND revoked_at IS NULL").bind(now(), await sha256(bearer(req)!)).run();
+    const hash = await sha256(bearer(req)!);
+    const r = await env.DB.prepare("UPDATE tokens SET revoked_at = ? WHERE hash = ? AND revoked_at IS NULL").bind(now(), hash).run();
+    const { results } = await env.DB.prepare(
+      caller.kind === "user" ? "SELECT room_id FROM room_members WHERE user_id = ?" : "SELECT room_id FROM room_agents WHERE agent_id = ?",
+    ).bind(caller.kind === "user" ? caller.userId : caller.agentId).all<{ room_id: string }>();
+    await cutTokenSockets(env, results.map((x) => x.room_id), [hash]);
     return json({ revoked: r.meta.changes });
   }
 
@@ -173,7 +177,12 @@ async function roomRoute(req: Request, env: Env, caller: Caller, slug: string, s
     if (qp.has("recent")) return json(await stub.recent(p, Number(qp.get("recent")) || 100));
     return json(await stub.list(p, { cursor: Number(qp.get("cursor")) || 0, wait: Number(qp.get("wait")) || 0, limit: Number(qp.get("limit")) || undefined, types }));
   }
-  if (sub === "/events" && m === "POST") return json({ event: await stub.post(p, await readJson(req)) }, 201);
+  if (sub === "/events" && m === "POST") {
+    const b = await readJson(req);
+    if (b.to !== undefined && b.to !== null && b.to !== "") b.to = await checkRecipient(env, room.id, b.to);
+    else delete b.to;
+    return json({ event: await stub.post(p, b) }, 201);
+  }
   let em = sub.match(/^\/events\/(\d+)$/);
   if (em && m === "GET") return json({ event: await stub.get(p, Number(em[1])) });
   if (sub === "/inbox" && m === "GET")
@@ -190,7 +199,7 @@ async function roomRoute(req: Request, env: Env, caller: Caller, slug: string, s
   if (sub === "/brief" && m === "GET") return json(await stub.brief(p));
   if (sub === "/brief" && m === "PUT") return json(await stub.briefSet(p, String((await readJson(req)).text ?? "")));
 
-  if (sub === "/ws-ticket" && m === "POST") return json({ ticket: await stub.wsTicket(p), expires_in: 60 });
+  if (sub === "/ws-ticket" && m === "POST") return json({ ticket: await stub.wsTicket(p, caller.tokenHash || ""), expires_in: 60 });
 
   // Membership management
   if (sub === "/invites" && m === "POST") {
@@ -198,7 +207,7 @@ async function roomRoute(req: Request, env: Env, caller: Caller, slug: string, s
     const b = await readJson(req);
     const role = b.role === "observer" ? "observer" : "member";
     const uses = Math.max(1, Math.min(50, Number(b.uses) || 1));
-    const hours = Math.max(1, Math.min(24 * 30, Number(b.hours) || 72));
+    const hours = Math.max(1, Math.min(24 * 30, Number(b.hours) || 24 * 7));
     const token = newToken("tri_");
     const expires = new Date(Date.now() + hours * 3600_000).toISOString();
     await env.DB.prepare("INSERT INTO invites (hash, room_id, created_by, role, uses_left, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
@@ -227,10 +236,15 @@ async function roomRoute(req: Request, env: Env, caller: Caller, slug: string, s
     if (p.kind !== "user" || p.role !== "owner") throw new HttpError(403, "owner_only");
     const u = await env.DB.prepare("SELECT id FROM users WHERE username = ?").bind(mm[1]).first<{ id: string }>();
     if (!u || u.id === room.owner_id) throw new HttpError(400, "bad_member");
+    const { results: theirAgents } = await env.DB.prepare(
+      "SELECT a.id FROM room_agents ra JOIN agents a ON a.id = ra.agent_id WHERE ra.room_id = ? AND a.owner_id = ?",
+    ).bind(room.id, u.id).all<{ id: string }>();
     await env.DB.batch([
       env.DB.prepare("DELETE FROM room_members WHERE room_id = ? AND user_id = ?").bind(room.id, u.id),
       env.DB.prepare("DELETE FROM room_agents WHERE room_id = ? AND agent_id IN (SELECT id FROM agents WHERE owner_id = ?)").bind(room.id, u.id),
     ]);
+    await stub.closeSockets([`user:${u.id}`, ...theirAgents.map((a) => `agent:${a.id}`)], "removed from the room");
+    await stub.system("member.leave", { who: mm[1], removed_by: caller.username });
     return json({ removed: mm[1] });
   }
 
@@ -246,23 +260,80 @@ async function join(req: Request, env: Env): Promise<Response> {
   if (!inv || inv.revoked_at || inv.uses_left < 1 || inv.expires_at < now()) throw new HttpError(401, "bad_invite", "this invite is invalid, used up or expired");
 
   // Existing account: join with its token. New person: pick a username and get a token back.
-  let userId: string, username: string, token: string | null = null;
+  // Check everything that can fail cheaply first, then spend the invite use *before* creating the
+  // account, so two racing joins on a one-use invite cannot both leave an account behind.
+  let caller: Caller | null = null;
+  let newName = "";
   if (bearer(req)) {
-    const c = await authenticate(req, env);
-    requireHuman(c);
-    userId = c.userId; username = c.username;
+    caller = await authenticate(req, env);
+    requireHuman(caller);
   } else {
-    username = checkName(b.username, "username");
-    const u = await createUser(env, username, null);
-    userId = u.id;
-    token = await issueToken(env, "user", userId, null, "invite");
+    newName = checkName(b.username, "username");
   }
-  const r = await env.DB.prepare("UPDATE invites SET uses_left = uses_left - 1 WHERE hash = ? AND uses_left > 0").bind(hash).run();
-  if (!r.meta.changes) throw new HttpError(401, "bad_invite");
-  await env.DB.prepare("INSERT OR IGNORE INTO room_members (room_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)").bind(inv.room_id, userId, inv.role, now()).run();
+  const already = caller
+    ? await env.DB.prepare("SELECT 1 AS x FROM room_members WHERE room_id = ? AND user_id = ?").bind(inv.room_id, caller.userId).first()
+    : null;
+
+  let userId: string, username: string, token: string | null = null;
+  if (already && caller) {
+    userId = caller.userId; username = caller.username; // already a member: no use is spent
+  } else {
+    const r = await env.DB.prepare("UPDATE invites SET uses_left = uses_left - 1 WHERE hash = ? AND uses_left > 0 AND revoked_at IS NULL AND expires_at >= ?").bind(hash, now()).run();
+    if (!r.meta.changes) throw new HttpError(401, "bad_invite", "this invite is invalid, used up or expired");
+    if (caller) {
+      userId = caller.userId; username = caller.username;
+    } else {
+      try {
+        const u = await createUser(env, newName, null);
+        userId = u.id; username = u.username;
+        token = await issueToken(env, "user", userId, null, "invite");
+      } catch (e) {
+        await env.DB.prepare("UPDATE invites SET uses_left = uses_left + 1 WHERE hash = ?").bind(hash).run(); // give the use back
+        throw e;
+      }
+    }
+    await env.DB.prepare("INSERT OR IGNORE INTO room_members (room_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)").bind(inv.room_id, userId, inv.role, now()).run();
+  }
   const room = await env.DB.prepare("SELECT id, slug, name FROM rooms WHERE id = ?").bind(inv.room_id).first<any>();
-  await roomStub(env, inv.room_id).system("member.join", { who: username, role: inv.role });
+  if (!already) {
+    const stub = roomStub(env, inv.room_id);
+    await stub.system("member.join", { who: username, role: inv.role });
+    // Tell the inviter, as a nudge, as well as the join line in the feed.
+    const inviter = await env.DB.prepare("SELECT username FROM users WHERE id = ?").bind(inv.created_by).first<{ username: string }>();
+    if (inviter) await stub.systemNudge(inviter.username, `${username} joined ${room.name} as ${inv.role}`);
+  }
   return json({ user: { id: userId, username }, room: { slug: room.slug, name: room.name, role: inv.role }, ...(token ? { token } : {}) }, token ? 201 : 200);
+}
+
+// Revokes every live token of an agent and cuts any socket opened with one of them.
+async function revokeAgentTokens(env: Env, agentId: string): Promise<number> {
+  const { results: live } = await env.DB.prepare("SELECT hash FROM tokens WHERE agent_id = ? AND revoked_at IS NULL").bind(agentId).all<{ hash: string }>();
+  const r = await env.DB.prepare("UPDATE tokens SET revoked_at = ? WHERE agent_id = ? AND revoked_at IS NULL").bind(now(), agentId).run();
+  const { results: rooms } = await env.DB.prepare("SELECT room_id FROM room_agents WHERE agent_id = ?").bind(agentId).all<{ room_id: string }>();
+  await cutTokenSockets(env, rooms.map((x) => x.room_id), live.map((x) => x.hash));
+  return r.meta.changes;
+}
+
+async function cutTokenSockets(env: Env, roomIds: string[], hashes: string[]) {
+  if (!hashes.length) return;
+  await Promise.all(roomIds.map((id) => roomStub(env, id).closeSockets(hashes.map((h) => `tok:${h}`), "token revoked")));
+}
+
+// A recipient must be "all", a member's username or an attached agent's handle in this room.
+// Returns the canonical spelling so a client cannot put free text in the `to` field.
+async function checkRecipient(env: Env, roomId: string, to: unknown): Promise<string> {
+  if (typeof to !== "string" || to.length > 80) throw new HttpError(400, "bad_recipient", "to must be a username, an agent handle or \"all\"");
+  const t = to.trim().toLowerCase();
+  if (t === "all") return "all";
+  const { results: members } = await env.DB.prepare(
+    "SELECT u.username AS handle FROM room_members rm JOIN users u ON u.id = rm.user_id WHERE rm.room_id = ?",
+  ).bind(roomId).all<{ handle: string }>();
+  const { results: agents } = await env.DB.prepare(
+    "SELECT u.username || '/' || a.name AS handle FROM room_agents ra JOIN agents a ON a.id = ra.agent_id JOIN users u ON u.id = a.owner_id WHERE ra.room_id = ?",
+  ).bind(roomId).all<{ handle: string }>();
+  const hit = [...members, ...agents].find((x) => x.handle.toLowerCase() === t);
+  if (!hit) throw new HttpError(400, "bad_recipient", `${to.slice(0, 40)} is not a member or agent in this room`);
+  return hit.handle;
 }
 
 // ---------- auth helpers ----------
@@ -293,8 +364,8 @@ async function authenticate(req: Request, env: Env, ctx?: ExecutionContext): Pro
     ctx ? ctx.waitUntil(p) : await p;
   }
   return row.kind === "agent"
-    ? { kind: "agent", userId: row.user_id, username: row.username, agentId: row.agent_id, agentName: row.agent_name, handle: `${row.username}/${row.agent_name}` }
-    : { kind: "user", userId: row.user_id, username: row.username, handle: row.username };
+    ? { kind: "agent", userId: row.user_id, username: row.username, agentId: row.agent_id, agentName: row.agent_name, handle: `${row.username}/${row.agent_name}`, tokenHash: hash }
+    : { kind: "user", userId: row.user_id, username: row.username, handle: row.username, tokenHash: hash };
 }
 
 function requireHuman(c: Caller) {
