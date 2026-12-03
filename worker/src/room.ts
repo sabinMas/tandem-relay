@@ -24,12 +24,12 @@ export interface Principal {
 export const EVENT_TYPES = [
   "chat", "steer", "packet", "nudge", "checkpoint", "control",
   "task.create", "task.claim", "task.progress", "task.blocked", "task.done", "review.request",
-  "memory.write", "memory.supersede", "memory.status", "brief.update", "member.join", "member.leave",
+  "memory.write", "memory.supersede", "memory.status", "brief.update", "member.join", "member.leave", "member.role", "room.update",
 ] as const;
 export type EventType = (typeof EVENT_TYPES)[number];
 
 // Types only the server writes (through the memory and brief endpoints, or joins).
-const SERVER_ONLY = new Set(["memory.write", "memory.supersede", "memory.status", "brief.update", "member.join", "member.leave"]);
+const SERVER_ONLY = new Set(["memory.write", "memory.supersede", "memory.status", "brief.update", "member.join", "member.leave", "member.role", "room.update"]);
 const HUMAN_ONLY = new Set(["steer", "control"]);
 const MANAGER_OR_HUMAN = new Set(["task.create"]);
 
@@ -336,7 +336,7 @@ export class Room extends DurableObject<Env> {
   }
 
   // ---------- system events ----------
-  async system(type: "member.join" | "member.leave", body: unknown, to?: string | null) {
+  async system(type: "member.join" | "member.leave" | "member.role" | "room.update", body: unknown, to?: string | null) {
     return this.append(null, type, body, { to: to ?? null });
   }
 

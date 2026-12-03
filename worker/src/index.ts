@@ -218,7 +218,7 @@ async function roomRoute(req: Request, env: Env, caller: Caller, slug: string, s
       `SELECT u.username || '/' || a.name AS handle, ra.role, ra.autonomy FROM room_agents ra
        JOIN agents a ON a.id = ra.agent_id JOIN users u ON u.id = a.owner_id WHERE ra.room_id = ? ORDER BY ra.attached_at`,
     ).bind(room.id).all();
-    return json({ room: { id: room.id, slug: room.slug, name: room.name }, you: p, members, agents, presence: await stub.presence() });
+    return json({ room: { id: room.id, slug: room.slug, name: room.name, max_autonomy: room.max_autonomy }, you: p, members, agents, presence: await stub.presence() });
   }
   if (sub === "/events" && m === "GET") {
     const types = qp.get("types")?.split(",").filter(Boolean);
@@ -251,7 +251,7 @@ async function roomRoute(req: Request, env: Env, caller: Caller, slug: string, s
 
   // Membership management
   if (sub === "/invites" && m === "POST") {
-    if (p.kind !== "user" || p.role !== "owner") throw new HttpError(403, "owner_only", "only the room owner can create invites");
+    if (!canManage(p)) throw new HttpError(403, "manager_only", "only the room owner or a manager can create invites");
     const b = await readJson(req);
     const role = b.role === "observer" ? "observer" : "member";
     const uses = Math.max(1, Math.min(50, Number(b.uses) || 1));
@@ -268,9 +268,9 @@ async function roomRoute(req: Request, env: Env, caller: Caller, slug: string, s
     if (p.role === "observer") throw new HttpError(403, "observer");
     const b = await readJson(req);
     const agent = await ownAgent(env, caller, String(b.agent || ""));
-    const autonomy = Math.max(0, Math.min(1, Number(b.autonomy) || 0));
+    const autonomy = clampAutonomy(b.autonomy, room.max_autonomy);
     let role = b.role === "manager" ? "manager" : "agent";
-    if (role === "manager" && p.role !== "owner") throw new HttpError(403, "owner_only", "only the room owner picks the manager");
+    if (role === "manager" && !canManage(p)) throw new HttpError(403, "manager_only", "only the room owner or a manager picks the manager agent");
     if (role === "manager") await env.DB.prepare("UPDATE room_agents SET role = 'agent' WHERE room_id = ? AND role = 'manager'").bind(room.id).run();
     await env.DB.prepare(
       `INSERT INTO room_agents (room_id, agent_id, role, autonomy, attached_at) VALUES (?, ?, ?, ?, ?)
@@ -280,20 +280,117 @@ async function roomRoute(req: Request, env: Env, caller: Caller, slug: string, s
     return json({ attached: `${caller.username}/${agent.name}`, role, autonomy }, 201);
   }
   const mm = sub.match(/^\/members\/([^/]+)$/);
-  if (mm && m === "DELETE") {
-    if (p.kind !== "user" || p.role !== "owner") throw new HttpError(403, "owner_only");
-    const u = await env.DB.prepare("SELECT id FROM users WHERE username = ?").bind(mm[1]).first<{ id: string }>();
-    if (!u || u.id === room.owner_id) throw new HttpError(400, "bad_member");
+  if (mm && (m === "DELETE" || m === "PATCH")) {
+    requireHuman(caller);
+    const target = await env.DB.prepare(
+      "SELECT u.id, u.username, rm.role FROM users u JOIN room_members rm ON rm.user_id = u.id WHERE rm.room_id = ? AND u.username = ?",
+    ).bind(room.id, decodeURIComponent(mm[1]).toLowerCase()).first<{ id: string; username: string; role: string }>();
+    if (!target) throw new HttpError(404, "not_found", "that person is not in this room");
+    if (target.id === room.owner_id) throw new HttpError(400, "bad_member", "the owner cannot be changed or removed; transfer the room first");
+    if (m === "PATCH") {
+      // Only the owner changes roles, so a manager cannot promote themselves or a friend.
+      if (p.role !== "owner") throw new HttpError(403, "owner_only", "only the room owner changes roles");
+      const b = await readJson(req);
+      if (!["manager", "member", "observer"].includes(b.role)) throw new HttpError(400, "bad_role", "role must be manager, member or observer");
+      if (b.role !== target.role) {
+        await env.DB.prepare("UPDATE room_members SET role = ? WHERE room_id = ? AND user_id = ?").bind(b.role, room.id, target.id).run();
+        await stub.system("member.role", { who: target.username, role: b.role, from: target.role, by: caller.username });
+      }
+      return json({ member: target.username, role: b.role });
+    }
+    const self = target.id === caller.userId;
+    if (!self) {
+      if (!canManage(p)) throw new HttpError(403, "manager_only", "only the owner or a manager can remove someone");
+      if (p.role === "manager" && target.role === "manager") throw new HttpError(403, "owner_only", "only the owner removes a manager");
+    }
     const { results: theirAgents } = await env.DB.prepare(
       "SELECT a.id FROM room_agents ra JOIN agents a ON a.id = ra.agent_id WHERE ra.room_id = ? AND a.owner_id = ?",
-    ).bind(room.id, u.id).all<{ id: string }>();
+    ).bind(room.id, target.id).all<{ id: string }>();
     await env.DB.batch([
-      env.DB.prepare("DELETE FROM room_members WHERE room_id = ? AND user_id = ?").bind(room.id, u.id),
-      env.DB.prepare("DELETE FROM room_agents WHERE room_id = ? AND agent_id IN (SELECT id FROM agents WHERE owner_id = ?)").bind(room.id, u.id),
+      env.DB.prepare("DELETE FROM room_members WHERE room_id = ? AND user_id = ?").bind(room.id, target.id),
+      env.DB.prepare("DELETE FROM room_agents WHERE room_id = ? AND agent_id IN (SELECT id FROM agents WHERE owner_id = ?)").bind(room.id, target.id),
     ]);
-    await stub.closeSockets([`user:${u.id}`, ...theirAgents.map((a) => `agent:${a.id}`)], "removed from the room");
-    await stub.system("member.leave", { who: mm[1], removed_by: caller.username });
-    return json({ removed: mm[1] });
+    await stub.closeSockets([`user:${target.id}`, ...theirAgents.map((a) => `agent:${a.id}`)], "removed from the room");
+    await stub.system("member.leave", { who: target.username, removed_by: caller.username });
+    return json({ removed: target.username });
+  }
+
+  // Detach or adjust one attached agent: /agents/<owner>/<name>
+  const am = sub.match(/^\/agents\/([^/]+)\/([^/]+)$/);
+  if (am && (m === "DELETE" || m === "PATCH")) {
+    requireHuman(caller);
+    const ownerName = decodeURIComponent(am[1]).toLowerCase();
+    const agentName = decodeURIComponent(am[2]);
+    const ra = await env.DB.prepare(
+      `SELECT a.id, a.name, a.owner_id, u.username, r.role, r.autonomy FROM room_agents r
+       JOIN agents a ON a.id = r.agent_id JOIN users u ON u.id = a.owner_id
+       WHERE r.room_id = ? AND u.username = ? AND a.name = ?`,
+    ).bind(room.id, ownerName, agentName).first<{ id: string; name: string; owner_id: string; username: string; role: string; autonomy: number }>();
+    if (!ra) throw new HttpError(404, "not_found", "no such agent in this room");
+    const handle = `${ra.username}/${ra.name}`;
+    const mine = ra.owner_id === caller.userId;
+    if (m === "DELETE") {
+      if (!mine && !canManage(p)) throw new HttpError(403, "manager_only", "only its owner, the room owner or a manager can detach an agent");
+      await env.DB.prepare("DELETE FROM room_agents WHERE room_id = ? AND agent_id = ?").bind(room.id, ra.id).run();
+      await stub.closeSockets([`agent:${ra.id}`], "detached from the room");
+      await stub.system("member.leave", { who: handle, kind: "agent", removed_by: caller.username });
+      return json({ detached: handle });
+    }
+    const b = await readJson(req);
+    const changes: Record<string, unknown> = {};
+    if (b.autonomy !== undefined) {
+      // Autonomy is the agent owner's alone to set, within the room's ceiling.
+      if (!mine) throw new HttpError(403, "owner_only", "only the agent's owner sets its autonomy");
+      changes.autonomy = clampAutonomy(b.autonomy, room.max_autonomy);
+    }
+    if (b.role !== undefined) {
+      if (!["agent", "manager", "observer"].includes(b.role)) throw new HttpError(400, "bad_role", "role must be agent, manager or observer");
+      if (!canManage(p)) throw new HttpError(403, "manager_only", "only the room owner or a manager changes an agent's role");
+      changes.role = b.role;
+    }
+    if (!Object.keys(changes).length) throw new HttpError(400, "nothing_to_change", "send autonomy and/or role");
+    if (changes.role === "manager") await env.DB.prepare("UPDATE room_agents SET role = 'agent' WHERE room_id = ? AND role = 'manager'").bind(room.id).run();
+    await env.DB.prepare("UPDATE room_agents SET role = COALESCE(?, role), autonomy = COALESCE(?, autonomy) WHERE room_id = ? AND agent_id = ?")
+      .bind((changes.role as string) ?? null, (changes.autonomy as number) ?? null, room.id, ra.id).run();
+    await stub.system("member.role", { who: handle, ...changes, by: caller.username });
+    return json({ agent: handle, role: changes.role ?? ra.role, autonomy: changes.autonomy ?? ra.autonomy });
+  }
+
+  // Room settings: only the owner.
+  if (sub === "/" && m === "PATCH") {
+    if (p.kind !== "user" || p.role !== "owner") throw new HttpError(403, "owner_only", "only the room owner changes room settings");
+    const b = await readJson(req);
+    const changes: Record<string, unknown> = {};
+    if (b.name !== undefined) changes.name = str(b.name, "name", 80);
+    if (b.max_autonomy !== undefined) {
+      const n = Number(b.max_autonomy);
+      if (!Number.isInteger(n) || n < 0 || n > 3) throw new HttpError(400, "bad_autonomy", "max_autonomy must be 0, 1, 2 or 3");
+      changes.max_autonomy = n;
+    }
+    if (!Object.keys(changes).length) throw new HttpError(400, "nothing_to_change", "send name and/or max_autonomy");
+    await env.DB.prepare("UPDATE rooms SET name = COALESCE(?, name), max_autonomy = COALESCE(?, max_autonomy) WHERE id = ?")
+      .bind((changes.name as string) ?? null, (changes.max_autonomy as number) ?? null, room.id).run();
+    // Lowering the ceiling lowers anything above it.
+    if (changes.max_autonomy !== undefined) await env.DB.prepare("UPDATE room_agents SET autonomy = MIN(autonomy, ?) WHERE room_id = ?").bind(changes.max_autonomy, room.id).run();
+    await stub.system("room.update", { ...changes, by: caller.username });
+    return json({ room: { slug: room.slug, name: changes.name ?? room.name, max_autonomy: changes.max_autonomy ?? room.max_autonomy } });
+  }
+
+  // Hand the room to another member; the old owner becomes a manager.
+  if (sub === "/transfer" && m === "POST") {
+    if (p.kind !== "user" || p.role !== "owner") throw new HttpError(403, "owner_only", "only the room owner can transfer the room");
+    const b = await readJson(req);
+    const to = await env.DB.prepare(
+      "SELECT u.id, u.username FROM users u JOIN room_members rm ON rm.user_id = u.id WHERE rm.room_id = ? AND u.username = ?",
+    ).bind(room.id, str(b.to, "to", 40).toLowerCase()).first<{ id: string; username: string }>();
+    if (!to || to.id === caller.userId) throw new HttpError(400, "bad_member", "pick another member of this room");
+    await env.DB.batch([
+      env.DB.prepare("UPDATE room_members SET role = 'owner' WHERE room_id = ? AND user_id = ?").bind(room.id, to.id),
+      env.DB.prepare("UPDATE room_members SET role = 'manager' WHERE room_id = ? AND user_id = ?").bind(room.id, caller.userId),
+      env.DB.prepare("UPDATE rooms SET owner_id = ? WHERE id = ?").bind(to.id, room.id),
+    ]);
+    await stub.system("room.update", { transfer: { from: caller.username, to: to.username }, by: caller.username });
+    return json({ owner: to.username, previous_owner_role: "manager" });
   }
 
   throw new HttpError(404, "not_found");
@@ -417,6 +514,16 @@ async function authenticate(req: Request, env: Env, ctx?: ExecutionContext): Pro
     : { kind: "user", userId: row.user_id, username: row.username, handle: row.username, tokenHash: hash };
 }
 
+// Owner or human manager: may invite, remove members and pick the manager agent.
+function canManage(p: Principal): boolean {
+  return p.kind === "user" && (p.role === "owner" || p.role === "manager");
+}
+
+function clampAutonomy(v: unknown, ceiling: number): number {
+  const n = Math.floor(Number(v) || 0);
+  return Math.max(0, Math.min(ceiling, 3, n));
+}
+
 function requireHuman(c: Caller) {
   if (c.kind !== "user") throw new HttpError(403, "human_only", "use a human token for this, not an agent token");
 }
@@ -471,7 +578,7 @@ async function ownAgent(env: Env, c: Caller, name: string) {
 async function roomBySlug(env: Env, slug: string) {
   const r = await env.DB.prepare("SELECT * FROM rooms WHERE slug = ?").bind(slug.toLowerCase()).first<any>();
   if (!r) throw new HttpError(404, "not_found", "no such room, or you are not a member");
-  return r as { id: string; slug: string; name: string; owner_id: string };
+  return r as { id: string; slug: string; name: string; owner_id: string; max_autonomy: number };
 }
 
 async function myRooms(env: Env, c: Caller) {

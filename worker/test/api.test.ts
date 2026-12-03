@@ -465,3 +465,102 @@ describe("token management", () => {
     expect(await closed).toBe(4001);
   });
 });
+
+describe("room roles", () => {
+  const mgrSetup = async () => {
+    const p = await pilot();
+    expect((await call("PATCH", `/v1/rooms/${p.slug}/members/${p.onjamm.name}`, p.mason.token, { role: "manager" })).status).toBe(200);
+    return p;
+  };
+
+  it("lets only the owner change roles, and records it", async () => {
+    const p = await pilot();
+    const bad = await call("PATCH", `/v1/rooms/${p.slug}/members/${p.onjamm.name}`, p.onjamm.token, { role: "manager" });
+    expect(bad.status).toBe(403); // a member cannot promote themselves
+    expect((await call("PATCH", `/v1/rooms/${p.slug}/members/${p.onjamm.name}`, p.mason.token, { role: "owner" })).data.error).toBe("bad_role");
+    expect((await call("PATCH", `/v1/rooms/${p.slug}/members/${p.mason.name}`, p.mason.token, { role: "member" })).status).toBe(400);
+    const ok = await call("PATCH", `/v1/rooms/${p.slug}/members/${p.onjamm.name}`, p.mason.token, { role: "manager" });
+    expect(ok.data.role).toBe("manager");
+    const detail = await call("GET", `/v1/rooms/${p.slug}`, p.mason.token);
+    expect(detail.data.members.find((m: any) => m.username === p.onjamm.name).role).toBe("manager");
+    const ev = (await call("GET", `/v1/rooms/${p.slug}/events?recent=5`, p.mason.token)).data.events.find((e: any) => e.type === "member.role");
+    expect(ev.body).toMatchObject({ who: p.onjamm.name, role: "manager", from: "member", by: p.mason.name });
+  });
+
+  it("gives a human manager invite, removal and manager-agent powers, but not owner powers", async () => {
+    const p = await mgrSetup();
+    // invite
+    expect((await call("POST", `/v1/rooms/${p.slug}/invites`, p.onjamm.token, {})).status).toBe(201);
+    // pick the manager agent
+    expect((await call("POST", `/v1/rooms/${p.slug}/agents`, p.onjamm.token, { agent: p.oAgent.name, role: "manager" })).status).toBe(201);
+    const third = await user();
+    const inv = await call("POST", `/v1/rooms/${p.slug}/invites`, p.mason.token, {});
+    await call("POST", "/v1/join", third.token, { invite: inv.data.invite });
+    // not: change roles, transfer, change settings, remove the owner
+    expect((await call("PATCH", `/v1/rooms/${p.slug}/members/${third.name}`, p.onjamm.token, { role: "manager" })).status).toBe(403);
+    expect((await call("POST", `/v1/rooms/${p.slug}/transfer`, p.onjamm.token, { to: p.onjamm.name })).status).toBe(403);
+    expect((await call("PATCH", `/v1/rooms/${p.slug}`, p.onjamm.token, { max_autonomy: 3 })).status).toBe(403);
+    expect((await call("DELETE", `/v1/rooms/${p.slug}/members/${p.mason.name}`, p.onjamm.token)).status).toBe(400);
+    // remove a plain member
+    expect((await call("DELETE", `/v1/rooms/${p.slug}/members/${third.name}`, p.onjamm.token)).status).toBe(200);
+  });
+
+  it("stops one manager removing another, and lets anyone leave", async () => {
+    const p = await mgrSetup();
+    const third = await user();
+    const inv = await call("POST", `/v1/rooms/${p.slug}/invites`, p.mason.token, {});
+    await call("POST", "/v1/join", third.token, { invite: inv.data.invite });
+    await call("PATCH", `/v1/rooms/${p.slug}/members/${third.name}`, p.mason.token, { role: "manager" });
+    expect((await call("DELETE", `/v1/rooms/${p.slug}/members/${third.name}`, p.onjamm.token)).status).toBe(403);
+    expect((await call("DELETE", `/v1/rooms/${p.slug}/members/${third.name}`, third.token)).status).toBe(200); // leaving
+    expect((await call("GET", `/v1/rooms/${p.slug}`, third.token)).status).toBe(404);
+  });
+
+  it("detaches an agent for its owner or a manager, and cuts its socket", async () => {
+    const p = await pilot();
+    const ws = await openSocket(p.slug, p.oAgent.token);
+    const closed = new Promise<number>((res) => ws.addEventListener("close", (e) => res(e.code)));
+    const other = await user();
+    const inv = await call("POST", `/v1/rooms/${p.slug}/invites`, p.mason.token, {});
+    await call("POST", "/v1/join", other.token, { invite: inv.data.invite });
+    expect((await call("DELETE", `/v1/rooms/${p.slug}/agents/${p.oAgent.handle}`, other.token)).status).toBe(403);
+    expect((await call("DELETE", `/v1/rooms/${p.slug}/agents/${p.oAgent.handle}`, p.mason.token)).data.detached).toBe(p.oAgent.handle);
+    expect(await closed).toBe(4001);
+    expect((await call("POST", `/v1/rooms/${p.slug}/events`, p.oAgent.token, { type: "chat", body: { text: "x" } })).status).toBe(403);
+    // its owner may detach their own
+    expect((await call("DELETE", `/v1/rooms/${p.slug}/agents/${p.mAgent.handle}`, p.mason.token)).status).toBe(200);
+    expect((await call("DELETE", `/v1/rooms/${p.slug}/agents/${p.mAgent.handle}`, p.mason.token)).status).toBe(404);
+  });
+
+  it("keeps autonomy with the agent's owner, under the room ceiling", async () => {
+    const p = await pilot();
+    const url = `/v1/rooms/${p.slug}/agents/${p.oAgent.handle}`;
+    // default ceiling is 1
+    expect((await call("PATCH", url, p.onjamm.token, { autonomy: 3 })).data.autonomy).toBe(1);
+    // the room owner cannot set someone else's agent's autonomy
+    expect((await call("PATCH", url, p.mason.token, { autonomy: 0 })).status).toBe(403);
+    // raise the ceiling, owner of the agent raises theirs
+    expect((await call("PATCH", `/v1/rooms/${p.slug}`, p.mason.token, { max_autonomy: 3 })).data.room.max_autonomy).toBe(3);
+    expect((await call("PATCH", url, p.onjamm.token, { autonomy: 3 })).data.autonomy).toBe(3);
+    // lowering the ceiling lowers it
+    await call("PATCH", `/v1/rooms/${p.slug}`, p.mason.token, { max_autonomy: 0 });
+    const detail = await call("GET", `/v1/rooms/${p.slug}`, p.mason.token);
+    expect(detail.data.agents.find((a: any) => a.handle === p.oAgent.handle).autonomy).toBe(0);
+    expect((await call("PATCH", `/v1/rooms/${p.slug}`, p.mason.token, { max_autonomy: 9 })).data.error).toBe("bad_autonomy");
+    // the manager agent role is a human manager's call, not the agent owner's
+    expect((await call("PATCH", url, p.onjamm.token, { role: "manager" })).status).toBe(403);
+    expect((await call("PATCH", url, p.mason.token, { role: "manager" })).data.role).toBe("manager");
+  });
+
+  it("transfers ownership and demotes the old owner to manager", async () => {
+    const p = await pilot();
+    expect((await call("POST", `/v1/rooms/${p.slug}/transfer`, p.onjamm.token, { to: p.mason.name })).status).toBe(403);
+    expect((await call("POST", `/v1/rooms/${p.slug}/transfer`, p.mason.token, { to: "nobody" })).status).toBe(400);
+    expect((await call("POST", `/v1/rooms/${p.slug}/transfer`, p.mason.token, { to: p.onjamm.name })).data.owner).toBe(p.onjamm.name);
+    const detail = await call("GET", `/v1/rooms/${p.slug}`, p.onjamm.token);
+    const roles = Object.fromEntries(detail.data.members.map((m: any) => [m.username, m.role]));
+    expect(roles).toMatchObject({ [p.onjamm.name]: "owner", [p.mason.name]: "manager" });
+    expect((await call("PATCH", `/v1/rooms/${p.slug}`, p.mason.token, { name: "x" })).status).toBe(403);
+    expect((await call("PATCH", `/v1/rooms/${p.slug}`, p.onjamm.token, { name: "Renamed" })).data.room.name).toBe("Renamed");
+  });
+});
