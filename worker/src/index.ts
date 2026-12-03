@@ -13,6 +13,7 @@ export { Room };
 
 type Caller = { kind: "user" | "agent"; userId: string; username: string; agentId?: string; agentName?: string; handle: string; tokenHash?: string };
 
+const MAX_LIVE_AGENT_TOKENS = 10;
 const ROOM_ROUTE = /^\/v1\/rooms\/([^/]+)(\/.*)?$/;
 
 export default {
@@ -99,10 +100,20 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
     requireHuman(caller);
     const agent = await ownAgent(env, caller, am[1]);
     if (m === "POST") {
-      // Rotate: revoke every live token for this agent and issue a new one.
-      await revokeAgentTokens(env, agent.id);
-      const token = await issueToken(env, "agent", caller.userId, agent.id, "rotated");
-      return json({ agent: { id: agent.id, name: agent.name, handle: `${caller.username}/${agent.name}` }, token }, 201);
+      // mode "rotate" (default): revoke every live token for this agent and issue a new one.
+      // mode "add": keep the existing tokens and issue another (a second machine for the same agent).
+      const b = await readJson(req);
+      const mode = b.mode === undefined ? "rotate" : b.mode;
+      if (mode !== "rotate" && mode !== "add") throw new HttpError(400, "bad_mode", 'mode must be "rotate" or "add"');
+      const label = str(b.label, "label", 80, false) || (mode === "add" ? null : "rotated");
+      const expires = expiryFrom(b.expires_in_days);
+      if (mode === "rotate") await revokeAgentTokens(env, agent.id);
+      else {
+        const live = await env.DB.prepare("SELECT COUNT(*) AS n FROM tokens WHERE agent_id = ? AND revoked_at IS NULL").bind(agent.id).first<{ n: number }>();
+        if ((live?.n ?? 0) >= MAX_LIVE_AGENT_TOKENS) throw new HttpError(409, "too_many_tokens", `an agent can have at most ${MAX_LIVE_AGENT_TOKENS} live tokens; revoke one first`);
+      }
+      const t = await issueTokenRow(env, "agent", caller.userId, agent.id, label, expires);
+      return json({ agent: { id: agent.id, name: agent.name, handle: `${caller.username}/${agent.name}` }, token: t.token, token_id: t.id, expires_at: expires }, 201);
     }
     if (m === "DELETE") {
       return json({ revoked: await revokeAgentTokens(env, agent.id) });
@@ -112,7 +123,24 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
     // A human mints an extra token for themselves (e.g. a second browser or the CLI).
     requireHuman(caller);
     const b = await readJson(req);
-    return json({ token: await issueToken(env, "user", caller.userId, null, str(b.label, "label", 80, false) || null) }, 201);
+    const expires = expiryFrom(b.expires_in_days);
+    const t = await issueTokenRow(env, "user", caller.userId, null, str(b.label, "label", 80, false) || null, expires);
+    return json({ token: t.token, token_id: t.id, expires_at: expires }, 201);
+  }
+  if (path === "/v1/tokens" && m === "GET") {
+    // Every token you own, human and agent, newest first. Never the secret or its hash.
+    requireHuman(caller);
+    const { results } = await env.DB.prepare(
+      `SELECT t.id, t.kind, t.label, t.prefix, t.created_at, t.last_used_at, t.expires_at, t.revoked_at, a.name AS agent_name
+       FROM tokens t LEFT JOIN agents a ON a.id = t.agent_id WHERE t.user_id = ? ORDER BY t.created_at DESC, t.rowid DESC LIMIT 200`,
+    ).bind(caller.userId).all<any>();
+    return json({
+      tokens: results.map((t) => ({
+        id: t.id, kind: t.kind, agent: t.agent_name ? `${caller.username}/${t.agent_name}` : null, label: t.label, prefix: t.prefix,
+        created_at: t.created_at, last_used_at: t.last_used_at, expires_at: t.expires_at, revoked_at: t.revoked_at,
+        live: !t.revoked_at && !(t.expires_at && t.expires_at < now()),
+      })),
+    });
   }
   if (path === "/v1/tokens/current" && m === "DELETE") {
     const hash = await sha256(bearer(req)!);
@@ -122,6 +150,26 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
     ).bind(caller.kind === "user" ? caller.userId : caller.agentId).all<{ room_id: string }>();
     await cutTokenSockets(env, results.map((x) => x.room_id), [hash]);
     return json({ revoked: r.meta.changes });
+  }
+
+  const tm = path.match(/^\/v1\/tokens\/(tok_[A-Za-z0-9_-]{1,40})$/);
+  if (tm && (m === "DELETE" || m === "PATCH")) {
+    requireHuman(caller);
+    const t = await env.DB.prepare("SELECT hash, kind, agent_id, revoked_at FROM tokens WHERE id = ? AND user_id = ?").bind(tm[1], caller.userId).first<any>();
+    if (!t) throw new HttpError(404, "not_found", "you have no token with that id");
+    if (m === "PATCH") {
+      const b = await readJson(req);
+      await env.DB.prepare("UPDATE tokens SET label = ? WHERE id = ?").bind(str(b.label, "label", 80, false) || null, tm[1]).run();
+      return json({ id: tm[1], label: str(b.label, "label", 80, false) || null });
+    }
+    if (!t.revoked_at) {
+      await env.DB.prepare("UPDATE tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL").bind(now(), tm[1]).run();
+      const { results } = await env.DB.prepare(
+        t.kind === "user" ? "SELECT room_id FROM room_members WHERE user_id = ?" : "SELECT room_id FROM room_agents WHERE agent_id = ?",
+      ).bind(t.kind === "user" ? caller.userId : t.agent_id).all<{ room_id: string }>();
+      await cutTokenSockets(env, results.map((x) => x.room_id), [t.hash]);
+    }
+    return json({ revoked: t.revoked_at ? 0 : 1, id: tm[1] });
   }
 
   // ----- rooms -----
@@ -353,11 +401,12 @@ async function authenticate(req: Request, env: Env, ctx?: ExecutionContext): Pro
   if (!t || !/^tr[ua]_/.test(t)) throw new HttpError(401, "unauthorized", "send Authorization: Bearer <your Tandem Relay token>");
   const hash = await sha256(t);
   const row = await env.DB.prepare(
-    `SELECT t.kind, t.user_id, t.agent_id, t.last_used_at, u.username, a.name AS agent_name
+    `SELECT t.kind, t.user_id, t.agent_id, t.last_used_at, t.expires_at, u.username, a.name AS agent_name
      FROM tokens t JOIN users u ON u.id = t.user_id LEFT JOIN agents a ON a.id = t.agent_id
      WHERE t.hash = ? AND t.revoked_at IS NULL`,
   ).bind(hash).first<any>();
   if (!row) throw new HttpError(401, "unauthorized", "token is unknown or revoked");
+  if (row.expires_at && row.expires_at < now()) throw new HttpError(401, "token_expired", "this token has expired; ask its owner for a new one");
   // Record use at most every 10 minutes, off the request path.
   if (!row.last_used_at || Date.now() - Date.parse(row.last_used_at) > 600_000) {
     const p = env.DB.prepare("UPDATE tokens SET last_used_at = ? WHERE hash = ?").bind(now(), hash).run();
@@ -393,11 +442,24 @@ async function createUser(env: Env, username: string, githubLogin: string | null
   return { id, username: username.toLowerCase() };
 }
 
-async function issueToken(env: Env, kind: "user" | "agent", userId: string, agentId: string | null, label: string | null) {
+async function issueToken(env: Env, kind: "user" | "agent", userId: string, agentId: string | null, label: string | null, expiresAt: string | null = null) {
+  return (await issueTokenRow(env, kind, userId, agentId, label, expiresAt)).token;
+}
+
+async function issueTokenRow(env: Env, kind: "user" | "agent", userId: string, agentId: string | null, label: string | null, expiresAt: string | null = null) {
   const token = newToken(kind === "user" ? "tru_" : "tra_");
-  await env.DB.prepare("INSERT INTO tokens (hash, kind, user_id, agent_id, label, created_at) VALUES (?, ?, ?, ?, ?, ?)")
-    .bind(await sha256(token), kind, userId, agentId, label, now()).run();
-  return token;
+  const id = "tok_" + randomId().slice(0, 10);
+  await env.DB.prepare("INSERT INTO tokens (hash, id, kind, user_id, agent_id, label, prefix, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+    .bind(await sha256(token), id, kind, userId, agentId, label, token.slice(0, 8), now(), expiresAt).run();
+  return { token, id };
+}
+
+// Optional lifetime in days (1 to 365). Returns the expiry as an ISO time, or null for no expiry.
+function expiryFrom(days: unknown): string | null {
+  if (days === undefined || days === null || days === "") return null;
+  const n = Number(days);
+  if (!Number.isFinite(n) || n < 1 || n > 365) throw new HttpError(400, "bad_expiry", "expires_in_days must be between 1 and 365");
+  return new Date(Date.now() + Math.round(n * 86_400_000)).toISOString();
 }
 
 async function ownAgent(env: Env, c: Caller, name: string) {
