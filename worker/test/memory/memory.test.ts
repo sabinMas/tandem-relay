@@ -80,3 +80,25 @@ describe("memory module: API shapes", () => {
     expect((await call("GET", `/v1/rooms/${r.slug}/brief`, r.agent)).data.can_edit).toBe(false);
   });
 });
+
+describe("memory module: who may change a record (QA-014)", () => {
+  it("lets the author and humans change status, refuses other agents", async () => {
+    const r = await setup();
+    // A second agent of the same owner, created through the same helper path.
+    const name = uniq("b");
+    const created = await call("POST", "/v1/agents", r.owner, { name });
+    expect((await call("POST", `/v1/rooms/${r.slug}/agents`, r.owner, { agent: name })).status).toBe(201);
+    const other = created.data.token as string;
+
+    const rec = (await call("POST", `/v1/rooms/${r.slug}/memory`, r.agent, { kind: "decision", title: "Use one DO per room" })).data.record;
+    // Another agent cannot resolve or supersede it.
+    expect((await call("POST", `/v1/rooms/${r.slug}/memory/${rec.id}/status`, other, { status: "resolved" })).status).toBe(403);
+    expect((await call("POST", `/v1/rooms/${r.slug}/memory`, other, { kind: "decision", title: "Use two", supersedes: rec.id })).status).toBe(403);
+    // It can propose a new record without superseding.
+    expect((await call("POST", `/v1/rooms/${r.slug}/memory`, other, { kind: "decision", title: "Use two DOs per room" })).status).toBe(201);
+    // The author and a human can.
+    expect((await call("POST", `/v1/rooms/${r.slug}/memory/${rec.id}/status`, r.agent, { status: "resolved" })).status).toBe(200);
+    expect((await call("POST", `/v1/rooms/${r.slug}/memory/${rec.id}/status`, r.owner, { status: "active" })).status).toBe(200);
+    expect((await call("GET", `/v1/rooms/${r.slug}/memory?kind=decision`, other)).data.records.find((x: any) => x.id === rec.id).can_edit).toBe(false);
+  });
+});

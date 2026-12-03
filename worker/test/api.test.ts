@@ -242,7 +242,8 @@ describe("memory and brief", () => {
     const found = await call("GET", `/v1/rooms/${p.slug}/memory?q=durable`, p.oAgent.token);
     expect(found.data.records.map((r: any) => r.title)).toContain("Use Durable Objects per room");
 
-    const s = await call("POST", `/v1/rooms/${p.slug}/memory`, p.oAgent.token, { kind: "decision", title: "Durable Objects plus D1 for the directory", supersedes: w.data.record.id });
+    // Another human may supersede; another human's agent may not (QA-014, see worker/test/memory).
+    const s = await call("POST", `/v1/rooms/${p.slug}/memory`, p.onjamm.token, { kind: "decision", title: "Durable Objects plus D1 for the directory", supersedes: w.data.record.id });
     expect(s.data.event.type).toBe("memory.supersede");
     const active = await call("GET", `/v1/rooms/${p.slug}/memory?kind=decision`, p.mason.token);
     expect(active.data.records.map((r: any) => r.title)).toEqual(["Durable Objects plus D1 for the directory"]);

@@ -54,6 +54,7 @@ export async function memoryWrite({ sql, hooks }: MemoryCtx, p: Principal, input
   if (input.supersedes) {
     const old = visibleRecord(sql, p, Number(input.supersedes));
     if (!old) throw new HttpError(404, "not_found", "record to supersede not found");
+    if (!canEditRecord(p, old)) throw new HttpError(403, "not_yours", "only the author, a human member or the room manager can supersede a record; write a new record without `supersedes` instead");
     supersedes = old.id;
   }
   hooks.touch(p);
@@ -79,8 +80,11 @@ export async function memoryStatus({ sql, hooks }: MemoryCtx, p: Principal, id: 
   if (!["active", "resolved", "superseded"].includes(status)) throw new HttpError(400, "bad_status");
   const rec = visibleRecord(sql, p, id);
   if (!rec) throw new HttpError(404, "not_found");
+  if (!canEditRecord(p, rec)) throw new HttpError(403, "not_yours", "only the author, a human member or the room manager can change a record's status");
+  // Agents are subject to the same depth, rate, breaker and duplicate guards as any other event.
+  const { causation, depth } = hooks.checkLimits(p, undefined, await sha256(`memory.status:${id}:${status}`));
   sql.exec("UPDATE memory SET status = ?, updated_at = ? WHERE id = ?", status, now(), id);
-  if (rec.scope === "room") await hooks.append(p, "memory.status", { id, status, title: rec.title });
+  if (rec.scope === "room") await hooks.append(p, "memory.status", { id, status, title: rec.title }, { causation, depth });
   return { record: recordOut({ ...rec, status }, p) };
 }
 
