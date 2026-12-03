@@ -212,7 +212,7 @@ test("P4 memory: typed records, private scope stays private", opts, async () => 
 
 // QA-014 (medium): any member or agent can mark any room record superseded/resolved, with no
 // ownership check, no rate limit and no loop guard, which silently drops decisions from the brief.
-test("P4b an agent can't retire another person's decision", { ...opts, todo: "QA-014" }, async () => {
+test("P4b QA-014 an agent can't retire another person's decision", opts, async () => {
   const d = await w.api("POST", "/v1/rooms/relay/memory", mason.token, { kind: "decision", title: "Keep Apache-2.0 for clients" });
   const r = await w.api("POST", `/v1/rooms/relay/memory/${d.body.record.id}/status`, oDesk.token, { status: "superseded" });
   assert.equal(r.status, 403);
