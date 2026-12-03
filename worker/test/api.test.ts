@@ -383,3 +383,85 @@ async function openSocket(slug: string, token: string): Promise<WebSocket> {
   ws.accept();
   return ws;
 }
+
+describe("token management", () => {
+  it("lists tokens without secrets, revokes one, relabels one", async () => {
+    const u = await user();
+    const a = await agent(u);
+    const extra = await call("POST", `/v1/agents/${a.name}/tokens`, u.token, { mode: "add", label: "laptop" });
+    expect(extra.status).toBe(201);
+    expect(extra.data.token_id).toMatch(/^tok_/);
+
+    const list = await call("GET", "/v1/tokens", u.token);
+    expect(list.status).toBe(200);
+    const text = JSON.stringify(list.data);
+    expect(text).not.toContain(extra.data.token);
+    expect(text).not.toContain(a.token);
+    const row = list.data.tokens.find((t: any) => t.id === extra.data.token_id);
+    expect(row).toMatchObject({ kind: "agent", agent: a.handle, label: "laptop", live: true });
+    expect(row.prefix).toBe(extra.data.token.slice(0, 8));
+    expect(list.data.tokens.filter((t: any) => t.live).length).toBe(3); // human, original agent token, laptop
+
+    expect((await call("PATCH", `/v1/tokens/${row.id}`, u.token, { label: "desk" })).data.label).toBe("desk");
+    expect((await call("DELETE", `/v1/tokens/${row.id}`, u.token)).data.revoked).toBe(1);
+    expect((await call("DELETE", `/v1/tokens/${row.id}`, u.token)).data.revoked).toBe(0);
+    // the revoked one stops working, the original agent token keeps working
+    expect((await call("GET", "/v1/me", extra.data.token)).status).toBe(401);
+    expect((await call("GET", "/v1/me", a.token)).status).toBe(200);
+  });
+
+  it("add keeps the old token, rotate replaces all of them", async () => {
+    const u = await user();
+    const a = await agent(u);
+    const added = await call("POST", `/v1/agents/${a.name}/tokens`, u.token, { mode: "add" });
+    expect((await call("GET", "/v1/me", a.token)).status).toBe(200);
+    expect((await call("GET", "/v1/me", added.data.token)).status).toBe(200);
+    const rotated = await call("POST", `/v1/agents/${a.name}/tokens`, u.token, {});
+    expect((await call("GET", "/v1/me", a.token)).status).toBe(401);
+    expect((await call("GET", "/v1/me", added.data.token)).status).toBe(401);
+    expect((await call("GET", "/v1/me", rotated.data.token)).status).toBe(200);
+    expect((await call("POST", `/v1/agents/${a.name}/tokens`, u.token, { mode: "nonsense" })).status).toBe(400);
+  });
+
+  it("is private to its owner and to humans", async () => {
+    const u = await user(), other = await user();
+    const a = await agent(u);
+    const id = (await call("GET", "/v1/tokens", u.token)).data.tokens[0].id;
+    expect((await call("DELETE", `/v1/tokens/${id}`, other.token)).status).toBe(404);
+    expect((await call("GET", "/v1/tokens", a.token)).status).toBe(403);
+    expect((await call("DELETE", `/v1/tokens/${id}`, a.token)).status).toBe(403);
+    expect((await call("GET", "/v1/tokens", other.token)).data.tokens.find((t: any) => t.id === id)).toBeUndefined();
+  });
+
+  it("caps live tokens per agent and honours expiry", async () => {
+    const u = await user();
+    const a = await agent(u);
+    for (let i = 0; i < 9; i++) expect((await call("POST", `/v1/agents/${a.name}/tokens`, u.token, { mode: "add" })).status).toBe(201);
+    expect((await call("POST", `/v1/agents/${a.name}/tokens`, u.token, { mode: "add" })).data.error).toBe("too_many_tokens");
+    expect((await call("POST", "/v1/tokens", u.token, { expires_in_days: 0 })).data.error).toBe("bad_expiry");
+    expect((await call("POST", "/v1/tokens", u.token, { expires_in_days: 400 })).data.error).toBe("bad_expiry");
+    const t = await call("POST", "/v1/tokens", u.token, { label: "short", expires_in_days: 1 });
+    expect(Date.parse(t.data.expires_at) - Date.now()).toBeGreaterThan(23 * 3600_000);
+    expect((await call("GET", "/v1/me", t.data.token)).status).toBe(200);
+  });
+
+  it("rejects an expired token with a clear code", async () => {
+    const u = await user();
+    const t = await call("POST", "/v1/tokens", u.token, { label: "soon", expires_in_days: 1 });
+    const { env } = await import("cloudflare:workers");
+    await env.DB.prepare("UPDATE tokens SET expires_at = ? WHERE id = ?").bind(new Date(Date.now() - 1000).toISOString(), t.data.token_id).run();
+    const r = await call("GET", "/v1/me", t.data.token);
+    expect(r.status).toBe(401);
+    expect(r.data.error).toBe("token_expired");
+    expect((await call("GET", "/v1/tokens", u.token)).data.tokens.find((x: any) => x.id === t.data.token_id).live).toBe(false);
+  });
+
+  it("cuts the socket of a token revoked by id", async () => {
+    const p = await pilot();
+    const ws = await openSocket(p.slug, p.mAgent.token);
+    const closed = new Promise<number>((res) => ws.addEventListener("close", (e) => res(e.code)));
+    const id = (await call("GET", "/v1/tokens", p.mason.token)).data.tokens.find((t: any) => t.agent === p.mAgent.handle).id;
+    expect((await call("DELETE", `/v1/tokens/${id}`, p.mason.token)).status).toBe(200);
+    expect(await closed).toBe(4001);
+  });
+});

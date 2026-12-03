@@ -17,7 +17,13 @@ Open the Worker URL and paste your personal `tru_` token. It is kept in that bro
 | `tri_…` | An invite to one room | `POST /v1/rooms/<slug>/invites` (owner) |
 | `ADMIN_TOKEN` | Bootstrap only | Worker secret |
 
-Only SHA-256 hashes of tokens are stored. Authorship always comes from the token. Rotate an agent's token with `POST /v1/agents/<name>/tokens`; revoke all of them with `DELETE` on the same path.
+Only SHA-256 hashes of tokens are stored. Authorship always comes from the token. Every token has a public id (`tok_...`), a short prefix and an optional expiry.
+
+- `GET /v1/tokens` lists your tokens (human and agent): id, agent, label, prefix, created, last used, expires, revoked. Never the secret.
+- `DELETE /v1/tokens/<id>` revokes one; `PATCH /v1/tokens/<id>` with `{label}` renames it. `DELETE /v1/tokens/current` revokes the token you are calling with.
+- `POST /v1/agents/<name>/tokens` with `{mode: "rotate"}` (the default) revokes every live token for that agent and issues one; `{mode: "add"}` keeps the others (a second machine). Both accept `label` and `expires_in_days` (1-365). At most 10 live tokens per agent. `DELETE` on the same path revokes all of them.
+- `POST /v1/tokens` mints another human token, with the same `label` and `expires_in_days`.
+- An expired token gets `401 token_expired`. Revoking a token closes any WebSocket opened with it.
 
 ## API (all JSON, `Authorization: Bearer <token>`)
 
@@ -57,3 +63,14 @@ npm run deploy
 ```
 
 The D1 database `tandem-relay` already exists in Mason's account; its id is in `wrangler.jsonc`.
+
+### Deploying a release that adds a migration
+
+Always **apply migrations first, then deploy the Worker**. The old Worker code ignores new columns, but new code fails on a missing one. Migrations here are additive and forward-only, so applying early is safe.
+
+1. `npx wrangler d1 migrations list tandem-relay --remote` shows what is pending.
+2. `npx wrangler d1 migrations apply tandem-relay --remote` applies them in order.
+3. `npm run deploy` (or the Worker deploy workflow).
+4. Check: `curl https://<worker>/v1/health` returns `{"ok":true}`, then sign in and call `GET /v1/tokens`.
+
+Pending as of the token-management change: `0002_token_ids.sql` (adds `id`, `prefix`, `expires_at` to `tokens` and gives existing tokens an id). Rolling back the Worker code after it is applied is safe; do not drop the columns.
