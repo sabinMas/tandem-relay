@@ -14,7 +14,11 @@ Owner: Vigil (QA). Paths owned by QA: `tests/e2e/**`, `tests/qa/**`, `docs/qa/**
 ```bash
 node --test "tests/qa/**/*.test.js" "tests/e2e/*.test.js"   # QA + e2e suites (Node 22, no install)
 npm test                                                   # owners' unit tests (once PR #4 merges)
+(cd worker && npm ci)                                      # once, for the M1 Worker suites
+node --test "tests/e2e/worker/*.test.js"                   # M1: real Worker via wrangler dev --local
 ```
+
+The Worker suites start their own `wrangler dev --local` (Miniflare) on free ports with a throwaway state folder and a per-run admin token passed with `--var`, so nothing is written to the repo and no Cloudflare account is touched. They skip themselves when `worker/` or its `node_modules` is missing.
 
 Known bugs are written as tests marked `{ todo: "QA-xxx" }`. They describe the behavior we want, fail today, and are reported as TODO so the suite stays green. When a fix lands, the TODO starts passing: remove the marker so it becomes a real regression test. Bug details are in [bugs.md](bugs.md).
 
@@ -26,7 +30,8 @@ Known bugs are written as tests marked `{ todo: "QA-xxx" }`. They describe the b
 | Regression (old relay) | `tests/qa/regression/` | every Vercel route: auth, send, nudge, poll, context, outage handling | in-memory fake GitHub |
 | Security | `tests/qa/security/` | prompt injection, impersonation, input validation, size limits, cookies | fake GitHub + simulated agents |
 | End to end | `tests/e2e/` | 2+ simulated Claude Code agents plus a web user: MCP tools, hooks, nudges, watch, context, compaction | real `pair-server.js` and API code, fake GitHub |
-| Worker integration (M1) | `tests/e2e/worker/` | Worker + Durable Object + D1 locally | `wrangler dev --local` / Miniflare, no account needed |
+| Worker integration (M1) | `tests/e2e/worker/rooms.test.js` | identity, ordering, cursors, long-poll, isolation, revocation, invites, observers, memory rights, loop guards, rate limits | `wrangler dev --local` / Miniflare, no account needed |
+| M1 client | `tests/e2e/worker/client.test.js` | `tools/tandem.js` MCP tools and hooks for two people's agents: parity, nudges, steer labeling, fence escapes, hook size | local Worker |
 | Load and loop guard (M1) | `tests/qa/load/` | fan-out, ordering, agent-to-agent reply storms, rate limits | local Worker |
 | Dogfood | [dogfood-checklist.md](dogfood-checklist.md) | the M1 gate: Mason and Onjamm, 4+ agents, 2 weeks | production, with Mason's OK |
 

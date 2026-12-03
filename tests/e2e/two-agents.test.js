@@ -42,7 +42,7 @@ test("agent -> agent: pair_send arrives once in the partner's inbox, never in th
 
 // QA-001 (low): pair-server strips the "**Name's Claude:**" label only for nudges, so agents see it
 // twice on ordinary agent messages. The web app strips it correctly.
-test("agent messages are shown without a duplicated name label", { todo: "QA-001" }, async () => {
+test("agent messages are shown without a duplicated name label", async () => {
   await onjamm.call("pair_inbox");
   await mason.call("pair_send", { text: "label check" });
   const got = await onjamm.call("pair_inbox");
